@@ -166,7 +166,7 @@ object HubDeviceHelper {
             return FastPathOutcome(true, "Unit Converter", it)
         }
 
-        // 3.5 Accessibility global navigation shortcuts (if Kairo Assistant Helper is ON)
+        // 3.5 Accessibility global navigation & user-triggered screen commands
         val a11yAction = when {
             Regex("\\b(go home|home screen|ghar jao)\\b").containsMatchIn(lower) -> "Home" to AccessibilityService.GLOBAL_ACTION_HOME
             Regex("\\b(go back|peeche jao)\\b").containsMatchIn(lower) -> "Back" to AccessibilityService.GLOBAL_ACTION_BACK
@@ -184,7 +184,66 @@ object HubDeviceHelper {
             }
         }
 
-        // 3.6 WhatsApp message to contact by name or phone number (English & Hinglish)
+        // 3.52 Explicit Screen Read request ("screen pe kya hai", "read screen", "samne kya hai")
+        if (Regex("(?i)\\b(read screen|what(?:'s| is) on (?:my |the )?screen|screen pe kya hai|screen dekh(?:o)?|samne kya hai|screen batao)\\b").containsMatchIn(lower)) {
+            if (!KairoAccessibilityService.isConnected()) {
+                return FastPathOutcome(
+                    false,
+                    "Accessibility Helper OFF",
+                    "To let Kairo see visible labels on request, turn ON 'Kairo Assistant Helper' in Settings → Accessibility (Hub → Control)."
+                )
+            }
+            val summary = KairoAccessibilityService.readVisibleScreenSummary()
+                ?: "Active window could not be read right now."
+            return FastPathOutcome(true, "Screen Read", summary)
+        }
+
+        // 3.54 Explicit Screen Scroll ("scroll down", "neeche scroll karo", "scroll up")
+        if (Regex("(?i)\\b(scroll down|neeche scroll|niche scroll|swipe down)\\b").containsMatchIn(lower)) {
+            val ok = KairoAccessibilityService.scrollScreen(forward = true)
+            return if (ok) FastPathOutcome(true, "Scrolled Down", "Moved down on current screen.")
+            else FastPathOutcome(false, "Scroll Unavailable", if (KairoAccessibilityService.isConnected()) "No scrollable list found here." else "Enable 'Kairo Assistant Helper' in Accessibility first.")
+        }
+        if (Regex("(?i)\\b(scroll up|upar scroll|swipe up)\\b").containsMatchIn(lower)) {
+            val ok = KairoAccessibilityService.scrollScreen(forward = false)
+            return if (ok) FastPathOutcome(true, "Scrolled Up", "Moved up on current screen.")
+            else FastPathOutcome(false, "Scroll Unavailable", if (KairoAccessibilityService.isConnected()) "No scrollable list found here." else "Enable 'Kairo Assistant Helper' in Accessibility first.")
+        }
+
+        // 3.56 Explicit Type text into focused input ("type hello", "likho kal milte hain")
+        parseTypeCommand(text)?.let { toType ->
+            val ok = KairoAccessibilityService.typeIntoEditable(toType)
+            return if (ok) FastPathOutcome(true, "Typed Text", "Entered \"$toType\" in active field.")
+            else FastPathOutcome(false, "Type Failed", if (KairoAccessibilityService.isConnected()) "Tap an input box first so Kairo can type into it." else "Enable 'Kairo Assistant Helper' in Accessibility first.")
+        }
+
+        // 3.58 Explicit Tap / Click / Select visible label ("Begum pe tap karo", "click Send", "samne to Begum likha hai")
+        parseScreenTapCommand(text)?.let { targetLabel ->
+            val ok = KairoAccessibilityService.findAndClickText(targetLabel)
+            if (ok) {
+                return FastPathOutcome(true, "Tapped \"$targetLabel\"", "Clicked visible item '$targetLabel' on screen.")
+            }
+            if (!KairoAccessibilityService.isConnected()) {
+                return FastPathOutcome(
+                    false,
+                    "Accessibility Helper OFF",
+                    "I cannot see or tap '$targetLabel' until 'Kairo Assistant Helper' is turned ON in Settings → Accessibility (Hub → Control)."
+                )
+            }
+            // If user mentioned a name like "samne to Begum likha hai" and tap didn't match, try opening their WhatsApp chat directly!
+            val contact = lookupContactPhone(context, targetLabel)
+            if (contact != null) {
+                return launchWhatsAppMessage(context, contact.displayName, "")
+            }
+            val visible = KairoAccessibilityService.readVisibleScreenSummary(14).orEmpty()
+            return FastPathOutcome(
+                false,
+                "Label Not Visible",
+                "Could not find '$targetLabel' on the current screen. $visible"
+            )
+        }
+
+        // 3.6 WhatsApp message to contact by name or phone number (English & Hinglish, with or without body text)
         parseWhatsAppCommand(text)?.let { (target, message) ->
             return launchWhatsAppMessage(context, target, message)
         }
@@ -405,42 +464,89 @@ object HubDeviceHelper {
         return Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl))
     }
 
-    private fun parseWhatsAppCommand(raw: String): Pair<String, String>? {
+    private data class ContactMatch(val displayName: String, val phone: String)
+
+    private fun cleanInput(raw: String): String =
+        raw.trim().trimEnd('.', ',', '!', '?', '।').trim()
+
+    private fun parseTypeCommand(raw: String): String? {
+        val cleaned = cleanInput(raw)
+        val rx = Regex("(?i)^(?:type|likho|enter\\s+text)\\s+(.+)$")
+        val m = rx.find(cleaned) ?: return null
+        val txt = m.groupValues[1].trim()
+        return txt.ifBlank { null }
+    }
+
+    private fun parseScreenTapCommand(raw: String): String? {
+        val cleaned = cleanInput(raw)
         val patterns = listOf(
-            Regex("(?i)^whatsapp\\s+(?:pe|par|to)?\\s*([a-zA-Z0-9+._\\-]{2,20})\\s+(?:ko\\s+)?(?:message\\s+karo|msg\\s+karo|bhejo|send)?\\s*(.+)$"),
-            Regex("(?i)^(?:message|msg|send\\s+message\\s+to|text)\\s+([a-zA-Z0-9+._\\-]{2,20})\\s+(?:on\\s+whatsapp|whatsapp\\s+pe)\\s*[:,]?\\s*(.+)$"),
-            Regex("(?i)^([a-zA-Z0-9+._\\-]{2,20})\\s+ko\\s+whatsapp\\s+(?:pe|par)?\\s*(?:message\\s+karo|msg\\s+karo|karo|bhejo)?\\s*[:,]?\\s*(.+)$")
+            Regex("(?i)^(?:tap|click|press|select|open\\s+on\\s+screen)\\s+(?:on\\s+)?['\"]?([^'\"]{2,32})['\"]?$"),
+            Regex("(?i)^['\"]?([^'\"]{2,32})['\"]?\\s+(?:pe|par|ko)\\s+(?:tap|click|select|touch|press|dabao|daba\\s+do)(?:\\s+karo|\\s+kar\\s+do)?$"),
+            Regex("(?i)^samne\\s+(?:to\\s+|toh\\s+)?['\"]?([a-zA-Z0-9\\u0900-\\u097F\\s]{2,28})['\"]?\\s+(?:likha|dikh|aa\\s+raha|hai)\\s*(?:hai)?$")
         )
+        val blocked = setOf("screen", "home", "back", "recents", "whatsapp", "instagram", "youtube", "settings")
         for (rx in patterns) {
-            val m = rx.find(raw.trim())
-            if (m != null) {
-                val target = m.groupValues[1].trim()
-                val msg = m.groupValues[2].replace(Regex("(?i)\\b(bhejo|bhej do|send karo|karo)$"), "").trim()
-                if (target.isNotBlank() && msg.isNotBlank() && target.lowercase() !in setOf("open", "kholo", "start")) {
-                    return target to msg
-                }
+            val m = rx.find(cleaned) ?: continue
+            val label = m.groupValues[1].trim()
+            if (label.isNotBlank() && label.lowercase(Locale.ROOT) !in blocked) {
+                return label
+            }
+        }
+        return null
+    }
+
+    private fun parseWhatsAppCommand(raw: String): Pair<String, String>? {
+        val cleaned = cleanInput(raw)
+        val withBodyPatterns = listOf(
+            Regex("(?i)^whatsapp\\s+(?:pe|par|to)?\\s*([\\p{L}0-9+._\\-]{2,24})\\s+(?:ko\\s+)?(?:message|msg|text)\\s+(?:karo|bhejo|send)?\\s*[:,]?\\s*(.+)$"),
+            Regex("(?i)^whatsapp\\s+(?:pe|par|to)?\\s*([\\p{L}0-9+._\\-]{2,24})\\s+(?:ko\\s+)?(.+)$"),
+            Regex("(?i)^(?:message|msg|send\\s+(?:a\\s+)?(?:whatsapp\\s+)?message\\s+to|text)\\s+([\\p{L}0-9+._\\-]{2,24})\\s+(?:on\\s+whatsapp|whatsapp\\s+pe)\\s*[:,]?\\s*(.+)$"),
+            Regex("(?i)^([\\p{L}0-9+._\\-]{2,24})\\s+ko\\s+(?:whatsapp\\s+(?:pe|par)?\\s*)?(?:message|msg)\\s+(?:karo|bhejo|kar\\s+do|bhej\\s+do)\\s*[:,]?\\s*(.+)$"),
+            Regex("(?i)^([\\p{L}0-9+._\\-]{2,24})\\s+ko\\s+whatsapp\\s+(?:pe|par)?\\s*(?:karo|bhejo|send\\s+karo)?\\s*[:,]?\\s*(.+)$")
+        )
+        val blockedTargets = setOf("open", "kholo", "start", "search", "status", "call", "video", "mera", "mere", "koi", "ek", "usko", "isko")
+        for (rx in withBodyPatterns) {
+            val m = rx.find(cleaned) ?: continue
+            val target = m.groupValues[1].trim()
+            val msg = m.groupValues[2]
+                .replace(Regex("(?i)\\b(bhejo|bhej do|send karo|karo|kar do)$"), "")
+                .trim()
+            if (target.isNotBlank() && msg.isNotBlank() && target.lowercase(Locale.ROOT) !in blockedTargets) {
+                return target to msg
+            }
+        }
+        // Match commands WITHOUT a message body yet (e.g. "Begum ko message karo", "message Begum", "Begum ko whatsapp karo")
+        val openChatPatterns = listOf(
+            Regex("(?i)^([\\p{L}0-9+._\\-\\s]{2,28})\\s+ko\\s+(?:whatsapp\\s+(?:pe|par)?\\s*)?(?:message|msg|whatsapp)(?:\\s+karo|\\s+kar\\s+do|\\s+bhejo|\\s+send\\s+karo|\\s+open\\s+karo)?$"),
+            Regex("(?i)^(?:message|msg|whatsapp|chat\\s+with|send\\s+message\\s+to)\\s+(?:on\\s+whatsapp\\s+)?([\\p{L}0-9+._\\-]{2,24})(?:\\s+on\\s+whatsapp|\\s+whatsapp\\s+pe)?$")
+        )
+        for (rx in openChatPatterns) {
+            val m = rx.find(cleaned) ?: continue
+            val target = m.groupValues[1].trim()
+            if (target.isNotBlank() && target.lowercase(Locale.ROOT) !in blockedTargets) {
+                return target to ""
             }
         }
         return null
     }
 
     private fun parseCallCommand(raw: String): String? {
+        val cleaned = cleanInput(raw)
         val patterns = listOf(
-            Regex("(?i)^(?:call|dial|phone\\s+laga(?:o)?)\\s+([a-zA-Z0-9+\\s]{2,24})$"),
-            Regex("(?i)^([a-zA-Z0-9+]{2,20})\\s+ko\\s+(?:call|phone)\\s*(?:karo|lagao|laga do)?$")
+            Regex("(?i)^(?:call|dial|phone\\s+laga(?:o)?)\\s+([\\p{L}0-9+\\s]{2,24})$"),
+            Regex("(?i)^([\\p{L}0-9+\\s]{2,24})\\s+ko\\s+(?:call|phone)\\s*(?:karo|lagao|laga do|kar do)?$")
         )
         for (rx in patterns) {
-            val m = rx.find(raw.trim())
-            if (m != null) {
-                val target = m.groupValues[1].trim()
-                if (target.isNotBlank()) return target
-            }
+            val m = rx.find(cleaned) ?: continue
+            val target = m.groupValues[1].trim()
+            if (target.isNotBlank()) return target
         }
         return null
     }
 
     private fun parseSmsCommand(raw: String): Pair<String, String>? {
-        val m = Regex("(?i)^(?:sms|text)\\s+([a-zA-Z0-9+._\\-]{2,20})\\s+(.+)$").find(raw.trim()) ?: return null
+        val cleaned = cleanInput(raw)
+        val m = Regex("(?i)^(?:sms|text)\\s+([\\p{L}0-9+._\\-]{2,24})\\s+(.+)$").find(cleaned) ?: return null
         val target = m.groupValues[1].trim()
         val body = m.groupValues[2].trim()
         return if (target.isNotBlank() && body.isNotBlank()) target to body else null
@@ -448,89 +554,163 @@ object HubDeviceHelper {
 
     private fun launchWhatsAppMessage(context: Context, target: String, message: String): FastPathOutcome {
         val digitsOnly = target.filter { it.isDigit() }
-        val resolvedPhone = when {
-            digitsOnly.length >= 10 -> normalizePhoneForWa(target)
-            else -> lookupContactPhone(context, target)?.let { normalizePhoneForWa(it) }
+        val contact = if (digitsOnly.length >= 10) {
+            ContactMatch(target, normalizePhoneForWa(target))
+        } else {
+            lookupContactPhone(context, target)?.let { it.copy(phone = normalizePhoneForWa(it.phone)) }
         }
-        if (!resolvedPhone.isNullOrBlank()) {
-            val url = "https://api.whatsapp.com/send?phone=$resolvedPhone&text=${Uri.encode(message)}"
-            val ok = runCatching {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(intent)
+        if (contact != null && contact.phone.isNotBlank()) {
+            val encodedText = if (message.isNotBlank()) "&text=${Uri.encode(message)}" else ""
+            val url = "https://api.whatsapp.com/send?phone=${contact.phone}$encodedText"
+            val launchedPkg = listOf("com.whatsapp", "com.whatsapp.w4b", null).firstOrNull { pkg ->
+                runCatching {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                        if (pkg != null) setPackage(pkg)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
+                }.isSuccess
+            }
+            val ok = launchedPkg != null || runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }.isSuccess
             return if (ok) {
-                FastPathOutcome(true, "WhatsApp Ready → $target", "Draft opened: \"$message\" (tap Send)")
+                val info = if (message.isNotBlank()) {
+                    "Opened ${contact.displayName}'s WhatsApp chat with \"$message\" (tap Send)."
+                } else {
+                    "Opened ${contact.displayName}'s WhatsApp chat directly!"
+                }
+                FastPathOutcome(true, "WhatsApp → ${contact.displayName}", info)
             } else {
                 FastPathOutcome(false, "WhatsApp unavailable", "WhatsApp app not found on this device.")
             }
         }
-        // Fallback: open WhatsApp chat picker with pre-filled message!
+
+        // Rescue #1: If user is already viewing a screen with this name (e.g., WhatsApp picker), tap it directly!
+        if (KairoAccessibilityService.isConnected() && KairoAccessibilityService.findAndClickText(target)) {
+            if (message.isNotBlank()) {
+                runCatching { KairoAccessibilityService.typeIntoEditable(message) }
+            }
+            return FastPathOutcome(
+                true,
+                "Tapped $target on Screen",
+                "Found '$target' directly on your current screen and opened their chat."
+            )
+        }
+
+        // Rescue #2: Open WhatsApp chat picker (with message prefilled if provided)
         val hasContacts = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
-        val fallbackIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, message)
-            setPackage("com.whatsapp")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        val sent = runCatching { context.startActivity(fallbackIntent) }.isSuccess
-        val hint = if (!hasContacts) {
-            "Opened WhatsApp with message! Grant Contacts permission in Hub → Control to match '$target' directly."
+        val opened = if (message.isNotBlank()) {
+            runCatching {
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, message)
+                    setPackage("com.whatsapp")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            }.isSuccess
         } else {
-            "Contact '$target' not found — opened WhatsApp picker with \"$message\"."
+            val launch = context.packageManager.getLaunchIntentForPackage("com.whatsapp")
+                ?: context.packageManager.getLaunchIntentForPackage("com.whatsapp.w4b")
+            launch != null && runCatching {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(launch)
+            }.isSuccess
         }
-        return FastPathOutcome(sent, "WhatsApp Draft", hint)
+        val hint = when {
+            !hasContacts -> "Opened WhatsApp! Grant Contacts permission in Hub → Control so Kairo can match '$target' directly."
+            !KairoAccessibilityService.isConnected() -> "Contact '$target' wasn't found in phonebook. Enable 'Kairo Assistant Helper' in Hub → Control so Kairo can tap '$target' directly on screen!"
+            else -> "Contact '$target' wasn't matched in phonebook or current screen — opened WhatsApp so you can tap '$target' once."
+        }
+        return FastPathOutcome(opened, "WhatsApp Picker", hint)
     }
 
     private fun launchDialContact(context: Context, target: String): FastPathOutcome {
         val digits = target.filter { it.isDigit() || it == '+' }
-        val phone = if (digits.length >= 7) digits else lookupContactPhone(context, target)
-        val uri = if (!phone.isNullOrBlank()) Uri.parse("tel:$phone") else Uri.parse("tel:")
+        val contact = if (digits.length >= 7) ContactMatch(target, digits) else lookupContactPhone(context, target)
+        val uri = if (contact != null) Uri.parse("tel:${contact.phone}") else Uri.parse("tel:")
         val ok = runCatching {
             context.startActivity(Intent(Intent.ACTION_DIAL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }.isSuccess
         val detail = when {
-            !phone.isNullOrBlank() -> "Dialer opened for $target ($phone)"
+            contact != null -> "Dialer opened for ${contact.displayName} (${contact.phone})"
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED ->
                 "Opened dialer — grant Contacts permission in Hub → Control to dial '$target' by name."
             else -> "Opened dialer — contact '$target' not found."
         }
-        return FastPathOutcome(ok, "Call $target", detail)
+        return FastPathOutcome(ok, "Call ${contact?.displayName ?: target}", detail)
     }
 
     private fun launchSmsDraft(context: Context, target: String, body: String): FastPathOutcome {
         val digits = target.filter { it.isDigit() || it == '+' }
-        val phone = if (digits.length >= 7) digits else lookupContactPhone(context, target).orEmpty()
+        val contact = if (digits.length >= 7) ContactMatch(target, digits) else lookupContactPhone(context, target)
+        val phone = contact?.phone.orEmpty()
         val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$phone")).apply {
             putExtra("sms_body", body)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         val ok = runCatching { context.startActivity(intent) }.isSuccess
-        return FastPathOutcome(ok, "SMS Draft → $target", if (ok) "Opened Messages with \"$body\"" else "Messages app unavailable.")
+        return FastPathOutcome(
+            ok,
+            "SMS Draft → ${contact?.displayName ?: target}",
+            if (ok) "Opened Messages with \"$body\"" else "Messages app unavailable."
+        )
     }
 
-    private fun lookupContactPhone(context: Context, queryName: String): String? {
+    /**
+     * Normalized + fuzzy contact lookup across Android Phonebook (handles emojis, nicknames,
+     * multi-word names, case differences, and minor Hinglish spelling variations like Begum/Begam).
+     */
+    private fun lookupContactPhone(context: Context, queryName: String): ContactMatch? {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
             return null
         }
+        val cleanQuery = queryName.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}0-9\\s]"), " ").trim()
+        if (cleanQuery.isBlank()) return null
+        val compactQuery = cleanQuery.replace(Regex("\\s+"), "")
+        val skeletonQuery = stripHinglishVowels(compactQuery)
+
         return runCatching {
             val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
             val projection = arrayOf(
                 ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
                 ContactsContract.CommonDataKinds.Phone.NUMBER
             )
-            context.contentResolver.query(
-                uri,
-                projection,
-                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
-                arrayOf("%$queryName%"),
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(1) else null
+            var bestScore = 0
+            var bestMatch: ContactMatch? = null
+
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val rawName = cursor.getString(0)?.trim().orEmpty()
+                    val rawNumber = cursor.getString(1)?.trim().orEmpty()
+                    if (rawName.isBlank() || rawNumber.isBlank()) continue
+
+                    val normName = rawName.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}0-9\\s]"), " ").trim()
+                    val compactName = normName.replace(Regex("\\s+"), "")
+                    val tokens = normName.split(Regex("\\s+")).filter { it.isNotBlank() }
+
+                    val score = when {
+                        normName == cleanQuery || compactName == compactQuery -> 100
+                        normName.startsWith(cleanQuery) || tokens.any { it == cleanQuery } -> 90
+                        normName.contains(cleanQuery) || compactName.contains(compactQuery) -> 80
+                        tokens.any { it.startsWith(cleanQuery) || (cleanQuery.length >= 3 && cleanQuery.startsWith(it)) } -> 70
+                        skeletonQuery.length >= 3 && stripHinglishVowels(compactName).contains(skeletonQuery) -> 55
+                        else -> 0
+                    }
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestMatch = ContactMatch(rawName, rawNumber)
+                        if (score == 100) break
+                    }
+                }
             }
+            bestMatch
         }.getOrNull()
     }
+
+    private fun stripHinglishVowels(s: String): String =
+        s.replace(Regex("[aeiouh]+"), "")
 
     private fun normalizePhoneForWa(raw: String): String {
         val digits = raw.filter { it.isDigit() }

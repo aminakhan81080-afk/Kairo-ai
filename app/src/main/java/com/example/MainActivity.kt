@@ -270,8 +270,8 @@ private fun OmniWorkspace(
                 onTorchRequest = { enable -> hubViewModel.toggleTorch(context, enable) },
                 onExpenseParsed = { _ -> hubViewModel.parseAndAddExpenses(cmd) }
             )
-            if (outcome.matched) {
-                hubViewModel.logAction("CHAT_CMD", outcome.title, true)
+            if (outcome.matched || outcome.title != "No local match") {
+                hubViewModel.logAction("CHAT_CMD", outcome.title, outcome.matched)
                 "${outcome.title}: ${outcome.detail}"
             } else {
                 null

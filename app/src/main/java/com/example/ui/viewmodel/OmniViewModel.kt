@@ -265,7 +265,7 @@ class OmniViewModel(
                     _activeProviderName.value = activeProvider.name
                 }
                 val promptForModel = if (!localOutcomeNote.isNullOrBlank()) {
-                    "User asked: \"$trimmed\".\nI ALREADY executed this Android action on the phone: $localOutcomeNote.\nConfirm warmly in 1-2 short natural sentences matching your exact persona & gender grammar!"
+                    "User asked: \"$trimmed\".\nReal Android device result: $localOutcomeNote.\nRespond naturally in 1-2 short sentences matching your exact persona & gender grammar. Report ONLY this real result honestly (never pretend an action worked if the result says OFF/unavailable/not found)."
                 } else trimmed
                 val reply = if (activeProvider != null && !activeProvider.isBuiltinGemini && image == null) {
                     val sysPrompt = aiEngine.composeSystemPrompt(soul, memories, persona.personaPrompt, persona.genderGrammarRule)

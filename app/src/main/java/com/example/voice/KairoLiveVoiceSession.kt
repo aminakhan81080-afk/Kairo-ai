@@ -240,7 +240,7 @@ class KairoLiveVoiceSession(
                     appendLine()
                     appendLine("Reply naturally like a real phone call: concise, expressive, warm, and fluent in Hinglish or English to match the user.")
                     appendLine("SPEECH LISTENING ACCURACY: The user speaks natural Indian English, Hindi, and Hinglish (mixed Hindi + English like 'bhai Rahul ko whatsapp kar', 'kya kar rahi ho', 'aaj weather kaisa hai'). Interpret Hindi/Hinglish accents and proper Indian names accurately without hallucinating unrelated English words.")
-                    appendLine("Use run_device_action immediately whenever the user asks to message someone on WhatsApp (e.g. 'whatsapp Rahul hello'), call a contact ('call Rahul'), send SMS ('sms Rahul hello'), open an app ('open instagram' / 'open spotify' / 'open settings'), search YouTube/Maps ('youtube lofi' / 'maps mumbai'), set an alarm, toggle flashlight, check battery/time, go Home/Back/Recents/Notifications, or log an expense.")
+                    appendLine("Use run_device_action immediately whenever the user asks to message someone on WhatsApp (e.g. 'whatsapp Rahul hello' or 'Begum ko message karo'), call a contact ('call Rahul'), send SMS ('sms Rahul hello'), open an app ('open instagram' / 'open spotify' / 'open settings'), tap/click something on screen ('tap Begum', 'click Send'), read what is on screen ('read screen'), scroll ('scroll down'/'scroll up'), type text ('type hello'), search YouTube/Maps ('youtube lofi' / 'maps mumbai'), set an alarm, toggle flashlight, check battery/time, go Home/Back/Recents/Notifications, or log an expense.")
                     appendLine("Use remember_fact whenever the user asks you to remember a preference or note.")
                     if (recentContext.isNotBlank()) {
                         appendLine()
@@ -272,9 +272,9 @@ class KairoLiveVoiceSession(
                         listOf(
                             FunctionDeclaration(
                                 name = "run_device_action",
-                                description = "Execute a real Android phone action: send WhatsApp message to a contact by name or number ('whatsapp Rahul hello'), call/dial a contact ('call Rahul'), send SMS ('sms Rahul hi'), open any app ('open instagram', 'open telegram', 'open spotify', 'open youtube', 'open chrome', 'open camera', 'open gmail', 'open whatsapp', 'open settings'), search YouTube or Maps ('youtube song', 'maps cafe'), set alarm ('alarm 7:30 am'), toggle flashlight ('torch on/off'), global actions ('go home', 'go back', 'recents', 'notifications'), check battery/time/date, or log expense ('chai 40').",
+                                description = "Execute a real Android phone action: send/open WhatsApp chat by name or number ('whatsapp Rahul hello' or 'Begum ko message karo'), call/dial a contact ('call Rahul'), send SMS ('sms Rahul hi'), tap/click visible label on screen ('tap Begum', 'click Send'), read visible screen text ('read screen'), scroll ('scroll down' or 'scroll up'), type into active field ('type hello'), open any app ('open instagram', 'open telegram', 'open spotify', 'open youtube', 'open chrome', 'open camera', 'open gmail', 'open whatsapp', 'open settings'), search YouTube or Maps ('youtube song', 'maps cafe'), set alarm ('alarm 7:30 am'), toggle flashlight ('torch on/off'), global actions ('go home', 'go back', 'recents', 'notifications'), check battery/time/date, or log expense ('chai 40').",
                                 parameters = mapOf(
-                                    "command" to Schema.string(description = "Clean short action command like 'whatsapp Rahul kal milte hain', 'call Mom', 'youtube lofi beats', 'open instagram', or 'go home'.")
+                                    "command" to Schema.string(description = "Clean short action command like 'Begum ko message karo', 'whatsapp Rahul kal milte hain', 'tap Begum', 'read screen', 'scroll down', 'type hello', 'call Mom', or 'go home'.")
                                 )
                             ),
                             FunctionDeclaration(
