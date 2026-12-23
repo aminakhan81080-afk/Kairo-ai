@@ -1,0 +1,6 @@
+{
+  "name": "Kairo",
+  "description": "Autonomous AI companion combining expressive voice avatar, Gemini vision & defensive scam shield, live WebView browser pilot, YouTube/social content studio, Help-Kairo lost-phone radar, and Soul/Remember memory vault.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

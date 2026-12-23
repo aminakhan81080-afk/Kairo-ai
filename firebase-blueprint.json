@@ -1,0 +1,101 @@
+{
+  "entities": {
+    "SoulProfile": {
+      "title": "SoulProfile",
+      "description": "User-customized AI companion persona and voice preferences.",
+      "type": "object",
+      "properties": {
+        "assistantName": { "type": "string", "description": "Display name of the AI companion." },
+        "tone": { "type": "string", "enum": ["WARM", "TACTICAL", "HYPE", "CALM"] },
+        "language": { "type": "string", "enum": ["HINGLISH", "ENGLISH", "HINDI", "BILINGUAL"] },
+        "systemPrompt": { "type": "string", "description": "Custom persona instructions injected into Gemini." },
+        "voiceEnabled": { "type": "boolean", "description": "Whether TTS speaks AI replies aloud." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()." }
+      },
+      "required": ["assistantName", "tone", "language", "systemPrompt", "voiceEnabled", "updatedAt"]
+    },
+    "MemoryItem": {
+      "title": "MemoryItem",
+      "description": "Persistent remember.md style long-term memory entry.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "category": { "type": "string", "enum": ["FACT", "PREFERENCE", "GOAL", "RULE", "WORKFLOW"] },
+        "pinned": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "content", "category", "pinned", "createdAt", "updatedAt"]
+    },
+    "ContentCampaign": {
+      "title": "ContentCampaign",
+      "description": "AI-planned YouTube Short or social automation campaign draft.",
+      "type": "object",
+      "properties": {
+        "topic": { "type": "string" },
+        "title": { "type": "string" },
+        "hook": { "type": "string" },
+        "description": { "type": "string" },
+        "tags": { "type": "array" },
+        "hashtags": { "type": "array" },
+        "scriptOutline": { "type": "array" },
+        "commentReply": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["topic", "title", "hook", "description", "tags", "hashtags", "scriptOutline", "commentReply", "createdAt", "updatedAt"]
+    },
+    "GuardianConfig": {
+      "title": "GuardianConfig",
+      "description": "Lost-phone Help-Omni trigger phrase and emergency contact profile.",
+      "type": "object",
+      "properties": {
+        "triggerPhrase": { "type": "string" },
+        "contactName": { "type": "string" },
+        "contactPhone": { "type": "string" },
+        "autoSpeakAlert": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["triggerPhrase", "contactName", "contactPhone", "autoSpeakAlert", "updatedAt"]
+    },
+    "ThreatScan": {
+      "title": "ThreatScan",
+      "description": "Defensive phishing/scam analysis log entry.",
+      "type": "object",
+      "properties": {
+        "inputSummary": { "type": "string" },
+        "riskLevel": { "type": "string", "enum": ["SAFE", "CAUTION", "HIGH", "CRITICAL"] },
+        "threatScore": { "type": "integer" },
+        "category": { "type": "string" },
+        "verdict": { "type": "string" },
+        "redFlags": { "type": "array" },
+        "safeSteps": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["inputSummary", "riskLevel", "threatScore", "category", "verdict", "redFlags", "safeSteps", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/soul/{docId}": {
+      "schema": { "$ref": "#/entities/SoulProfile" },
+      "description": "User's customized AI companion soul configuration."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/MemoryItem" },
+      "description": "User's durable Remember Vault long-term memories."
+    },
+    "/users/{userId}/campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/ContentCampaign" },
+      "description": "User's saved autonomous content studio SEO campaigns."
+    },
+    "/users/{userId}/guardian/{docId}": {
+      "schema": { "$ref": "#/entities/GuardianConfig" },
+      "description": "User's lost-phone Help-Omni trigger and emergency contact settings."
+    },
+    "/users/{userId}/threats/{threatId}": {
+      "schema": { "$ref": "#/entities/ThreatScan" },
+      "description": "User's defensive scam/phishing analysis scan history."
+    }
+  }
+}

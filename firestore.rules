@@ -1,0 +1,150 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBoundedStringList(list, maxItems) {
+      return list is list && list.size() <= maxItems && (list.size() == 0 || list[0] is string);
+    }
+
+    function isValidSoulProfile(data) {
+      return data.assistantName is string && data.assistantName.size() >= 1 && data.assistantName.size() <= 40 &&
+             data.tone is string && data.tone in ['WARM', 'TACTICAL', 'HYPE', 'CALM'] &&
+             data.language is string && data.language in ['HINGLISH', 'ENGLISH', 'HINDI', 'BILINGUAL'] &&
+             data.systemPrompt is string && data.systemPrompt.size() <= 1500 &&
+             data.voiceEnabled is bool &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMemoryItem(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+             data.content is string && data.content.size() >= 1 && data.content.size() <= 1000 &&
+             data.category is string && data.category in ['FACT', 'PREFERENCE', 'GOAL', 'RULE', 'WORKFLOW'] &&
+             data.pinned is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCampaign(data) {
+      return data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 200 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 150 &&
+             data.hook is string && data.hook.size() <= 300 &&
+             data.description is string && data.description.size() <= 2000 &&
+             isBoundedStringList(data.tags, 20) &&
+             isBoundedStringList(data.hashtags, 15) &&
+             isBoundedStringList(data.scriptOutline, 12) &&
+             data.commentReply is string && data.commentReply.size() <= 500 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidGuardianConfig(data) {
+      return data.triggerPhrase is string && data.triggerPhrase.size() >= 1 && data.triggerPhrase.size() <= 60 &&
+             data.contactName is string && data.contactName.size() <= 80 &&
+             data.contactPhone is string && data.contactPhone.size() <= 30 &&
+             data.autoSpeakAlert is bool &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidThreatScan(data) {
+      return data.inputSummary is string && data.inputSummary.size() >= 1 && data.inputSummary.size() <= 300 &&
+             data.riskLevel is string && data.riskLevel in ['SAFE', 'CAUTION', 'HIGH', 'CRITICAL'] &&
+             data.threatScore is int && data.threatScore >= 0 && data.threatScore <= 100 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+             data.verdict is string && data.verdict.size() >= 1 && data.verdict.size() <= 1000 &&
+             isBoundedStringList(data.redFlags, 10) &&
+             isBoundedStringList(data.safeSteps, 10) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /users/{userId} {
+      match /soul/{docId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && docId == 'active';
+        allow create: if isOwner(userId) && docId == 'active' &&
+                         incoming().keys().hasAll(['assistantName', 'tone', 'language', 'systemPrompt', 'voiceEnabled', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['assistantName', 'tone', 'language', 'systemPrompt', 'voiceEnabled', 'updatedAt']) &&
+                         isValidSoulProfile(incoming());
+        allow update: if isOwner(userId) && docId == 'active' &&
+                         isValidSoulProfile(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['assistantName', 'tone', 'language', 'systemPrompt', 'voiceEnabled', 'updatedAt']);
+        allow delete: if isOwner(userId) && docId == 'active';
+      }
+
+      match /memories/{memoryId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(memoryId);
+        allow create: if isOwner(userId) && isValidId(memoryId) &&
+                         incoming().keys().hasAll(['title', 'content', 'category', 'pinned', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['title', 'content', 'category', 'pinned', 'createdAt', 'updatedAt']) &&
+                         isValidMemoryItem(incoming());
+        allow update: if isOwner(userId) && isValidId(memoryId) &&
+                         isValidMemoryItem(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'pinned', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(memoryId);
+      }
+
+      match /campaigns/{campaignId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(campaignId);
+        allow create: if isOwner(userId) && isValidId(campaignId) &&
+                         incoming().keys().hasAll(['topic', 'title', 'hook', 'description', 'tags', 'hashtags', 'scriptOutline', 'commentReply', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['topic', 'title', 'hook', 'description', 'tags', 'hashtags', 'scriptOutline', 'commentReply', 'createdAt', 'updatedAt']) &&
+                         isValidCampaign(incoming());
+        allow update: if isOwner(userId) && isValidId(campaignId) &&
+                         isValidCampaign(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['topic', 'title', 'hook', 'description', 'tags', 'hashtags', 'scriptOutline', 'commentReply', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(campaignId);
+      }
+
+      match /guardian/{docId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && docId == 'config';
+        allow create: if isOwner(userId) && docId == 'config' &&
+                         incoming().keys().hasAll(['triggerPhrase', 'contactName', 'contactPhone', 'autoSpeakAlert', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['triggerPhrase', 'contactName', 'contactPhone', 'autoSpeakAlert', 'updatedAt']) &&
+                         isValidGuardianConfig(incoming());
+        allow update: if isOwner(userId) && docId == 'config' &&
+                         isValidGuardianConfig(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['triggerPhrase', 'contactName', 'contactPhone', 'autoSpeakAlert', 'updatedAt']);
+        allow delete: if isOwner(userId) && docId == 'config';
+      }
+
+      match /threats/{threatId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(threatId);
+        allow create: if isOwner(userId) && isValidId(threatId) &&
+                         incoming().keys().hasAll(['inputSummary', 'riskLevel', 'threatScore', 'category', 'verdict', 'redFlags', 'safeSteps', 'createdAt']) &&
+                         incoming().keys().hasOnly(['inputSummary', 'riskLevel', 'threatScore', 'category', 'verdict', 'redFlags', 'safeSteps', 'createdAt']) &&
+                         isValidThreatScan(incoming());
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(threatId);
+      }
+    }
+  }
+}
