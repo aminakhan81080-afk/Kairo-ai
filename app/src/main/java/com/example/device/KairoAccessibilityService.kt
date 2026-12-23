@@ -88,13 +88,13 @@ class KairoAccessibilityService : AccessibilityService() {
          * Finds a visible non-password node matching [targetText] (exact first, then contains)
          * and clicks it or its nearest clickable ancestor.
          */
-        fun findAndClickText(targetText: String): Boolean {
+        fun findAndClickText(targetText: String, exactOrWholeWordOnly: Boolean = false): Boolean {
             val svc = instance ?: return false
             val query = targetText.trim().lowercase(Locale.ROOT)
             if (query.isBlank()) return false
             val root = svc.rootInActiveWindow ?: return false
             return try {
-                val match = findBestTextNode(root, query) ?: return false
+                val match = findBestTextNode(root, query, exactOrWholeWordOnly) ?: return false
                 clickNodeOrAncestor(match)
             } finally {
                 @Suppress("DEPRECATION")
@@ -285,9 +285,12 @@ class KairoAccessibilityService : AccessibilityService() {
 
         private fun findBestTextNode(
             root: AccessibilityNodeInfo,
-            query: String
+            query: String,
+            exactOrWholeWordOnly: Boolean = false
         ): AccessibilityNodeInfo? {
+            var wholeWordMatch: AccessibilityNodeInfo? = null
             var containsMatch: AccessibilityNodeInfo? = null
+            val wordBoundaryRx = Regex("(^|[^\\p{L}0-9])${Regex.escape(query)}($|[^\\p{L}0-9])")
             val stack = ArrayDeque<AccessibilityNodeInfo>()
             stack.add(root)
             while (stack.isNotEmpty()) {
@@ -300,7 +303,13 @@ class KairoAccessibilityService : AccessibilityService() {
                 if (text == query || desc == query) {
                     return node
                 }
-                if (containsMatch == null &&
+                if (wholeWordMatch == null &&
+                    ((text.length in 1..40 && wordBoundaryRx.containsMatchIn(text)) ||
+                        (desc.length in 1..40 && wordBoundaryRx.containsMatchIn(desc)))
+                ) {
+                    wholeWordMatch = node
+                }
+                if (!exactOrWholeWordOnly && containsMatch == null &&
                     (text.contains(query) || desc.contains(query)) &&
                     (text.isNotBlank() || desc.isNotBlank())
                 ) {
@@ -310,7 +319,7 @@ class KairoAccessibilityService : AccessibilityService() {
                     node.getChild(i)?.let { stack.add(it) }
                 }
             }
-            return containsMatch
+            return wholeWordMatch ?: if (exactOrWholeWordOnly) null else containsMatch
         }
 
         private fun clickNodeOrAncestor(node: AccessibilityNodeInfo): Boolean {

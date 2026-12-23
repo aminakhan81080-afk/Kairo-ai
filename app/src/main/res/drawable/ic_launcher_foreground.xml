@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/img_kairo_logo_k"
+        android:drawable="@drawable/img_kairo_logo"
         android:gravity="center" />
 </layer-list>

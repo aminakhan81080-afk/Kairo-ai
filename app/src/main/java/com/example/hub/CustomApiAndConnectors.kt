@@ -210,6 +210,22 @@ class CustomApiStore(context: Context) {
         ConnectorItem("cn_yt", "YouTube Studio", "Creator", "Creator dashboard, shorts & analytics", "https://studio.youtube.com", 0xFFFF0033)
     )
 
+    fun loadWorkingEndpoint(baseUrl: String): String? {
+        val key = baseUrl.trim().trimEnd('/').lowercase()
+        val raw = prefs.getString(KEY_ENDPOINT_CACHE, null) ?: return null
+        return runCatching { JSONObject(raw).optString(key).ifBlank { null } }.getOrNull()
+    }
+
+    fun saveWorkingEndpoint(baseUrl: String, endpoint: String) {
+        val key = baseUrl.trim().trimEnd('/').lowercase()
+        val obj = runCatching {
+            val raw = prefs.getString(KEY_ENDPOINT_CACHE, null)
+            if (raw.isNullOrBlank()) JSONObject() else JSONObject(raw)
+        }.getOrDefault(JSONObject())
+        obj.put(key, endpoint)
+        prefs.edit().putString(KEY_ENDPOINT_CACHE, obj.toString()).apply()
+    }
+
     companion object {
         const val BUILTIN_GEMINI_ID = "builtin_gemini"
         const val UNIVERSAL_BRIDGE_ID = "universal_bridge"
@@ -218,6 +234,7 @@ class CustomApiStore(context: Context) {
         private const val KEY_PROVIDERS = "providers_json"
         private const val KEY_CONNECTORS = "connectors_json"
         private const val KEY_VOICE_ID = "selected_voice_id"
+        private const val KEY_ENDPOINT_CACHE = "endpoint_cache_json"
     }
 }
 
@@ -229,21 +246,104 @@ object CustomApiClient {
         .build()
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val workingEndpoints = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    suspend fun sendChat(
+    private val EXPLICIT_PATH_SUFFIXES = listOf(
+        "/chat/completions",
+        "/api/chat",
+        "/api/generate",
+        "/api/ask",
+        "/api/message",
+        "/api/messages",
+        "/api/complete",
+        "/api/completions",
+        "/api/gemini",
+        "/v1/responses",
+        "/generatecontent",
+        "/chat"
+    )
+
+    private fun buildCandidateEndpoints(
+        base: String,
+        config: ApiProviderConfig,
+        cachedEndpoint: String?
+    ): List<String> {
+        val lower = base.lowercase()
+        if (EXPLICIT_PATH_SUFFIXES.any { lower.endsWith(it) }) {
+            return listOf(base)
+        }
+        val candidates = LinkedHashSet<String>()
+        if (!cachedEndpoint.isNullOrBlank() && cachedEndpoint.startsWith("https://")) {
+            candidates.add(cachedEndpoint)
+        }
+        if (config.isUniversalBridge) {
+            listOf(
+                "$base/api/chat",
+                "$base/api/v1/chat/completions",
+                "$base/v1/chat/completions",
+                "$base/api/generate",
+                "$base/api/ai/chat",
+                "$base/api/ask",
+                "$base/api/message",
+                "$base/api/messages",
+                "$base/api/proxy/chat",
+                "$base/api/gemini",
+                "$base/api/v1/chat",
+                "$base/api/complete",
+                "$base/api/completions",
+                "$base/chat/completions",
+                "$base/chat",
+                "$base/v1/responses"
+            ).forEach { candidates.add(it) }
+        } else {
+            listOf(
+                "$base/chat/completions",
+                "$base/v1/chat/completions",
+                "$base/api/v1/chat/completions",
+                "$base/api/chat"
+            ).forEach { candidates.add(it) }
+        }
+        return candidates.toList()
+    }
+
+    private fun isHtmlPayload(body: String): Boolean {
+        val trimmed = body.trimStart().lowercase()
+        return trimmed.startsWith("<!doctype html") ||
+            trimmed.startsWith("<html") ||
+            trimmed.contains("<pre>cannot post")
+    }
+
+    private fun summarizeError(code: Int, raw: String): String {
+        val cleaned = raw
+            .replace(Regex("(?is)<style.*?</style>"), " ")
+            .replace(Regex("(?is)<script.*?</script>"), " ")
+            .replace(Regex("<[^>]+>"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        val jsonErr = runCatching {
+            val o = JSONObject(raw)
+            val errObj = o.optJSONObject("error")
+            errObj?.optString("message")?.ifBlank { null }
+                ?: o.optString("error").ifBlank { null }
+                ?: o.optString("message").ifBlank { null }
+        }.getOrNull()
+        val detail = (jsonErr ?: cleaned).take(160).ifBlank { "No details" }
+        return "HTTP $code: $detail"
+    }
+
+    private suspend fun sendChatInternal(
         config: ApiProviderConfig,
         systemPrompt: String,
-        userPrompt: String
-    ): Result<String> = withContext(Dispatchers.IO) {
+        userPrompt: String,
+        store: CustomApiStore? = null
+    ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
         runCatching {
             val base = config.baseUrl.trim().trimEnd('/')
             require(base.startsWith("https://")) { "Base URL must start with https://" }
 
-            val endpoint = when {
-                base.endsWith("/chat/completions") || base.endsWith("/api/chat") -> base
-                config.isUniversalBridge -> "$base/v1/chat/completions"
-                else -> "$base/chat/completions"
-            }
+            val cacheKey = base.lowercase()
+            val cached = workingEndpoints[cacheKey] ?: store?.loadWorkingEndpoint(base)
+            val candidates = buildCandidateEndpoints(base, config, cached)
 
             val messages = JSONArray().apply {
                 if (systemPrompt.isNotBlank()) {
@@ -252,40 +352,104 @@ object CustomApiClient {
                 put(JSONObject().put("role", "user").put("content", userPrompt))
             }
 
+            val defaultModel = if (config.isUniversalBridge) "auto" else "gpt-4o-mini"
             val bodyJson = JSONObject().apply {
-                put("model", config.model.ifBlank { "gpt-4o-mini" })
+                put("model", config.model.ifBlank { defaultModel })
                 put("messages", messages)
+                put("stream", false)
                 if (config.isUniversalBridge) {
                     put("prompt", userPrompt)
+                    put("message", userPrompt)
+                    put("query", userPrompt)
+                    if (systemPrompt.isNotBlank()) {
+                        put("systemPrompt", systemPrompt)
+                        put("system", systemPrompt)
+                    }
                 }
             }
 
-            val reqBuilder = Request.Builder()
-                .url(endpoint)
-                .post(bodyJson.toString().toRequestBody(jsonMedia))
-                .addHeader("Accept", "application/json")
-            if (config.apiKey.isNotBlank()) {
-                val key = config.apiKey.trim()
-                reqBuilder.addHeader("Authorization", "Bearer $key")
-                if (config.isUniversalBridge) {
-                    reqBuilder.addHeader("x-api-key", key)
+            var lastError = ""
+            var triedCount = 0
+
+            for (endpoint in candidates) {
+                triedCount++
+                val pathLabel = endpoint.removePrefix(base).ifBlank { "/" }
+                val reqBuilder = Request.Builder()
+                    .url(endpoint)
+                    .post(bodyJson.toString().toRequestBody(jsonMedia))
+                    .addHeader("Accept", "application/json, text/plain, */*")
+                if (config.apiKey.isNotBlank()) {
+                    val key = config.apiKey.trim()
+                    reqBuilder.addHeader("Authorization", "Bearer $key")
+                    if (config.isUniversalBridge) {
+                        reqBuilder.addHeader("x-api-key", key)
+                    }
                 }
+
+                val outcome = runCatching {
+                    http.newCall(reqBuilder.build()).execute().use { resp ->
+                        val raw = resp.body?.string().orEmpty()
+                        val html = isHtmlPayload(raw)
+                        Triple(resp.code, raw, html)
+                    }
+                }.getOrElse { ex ->
+                    // Network/DNS/TLS failure won't succeed on other paths of same host
+                    error("Network error connecting to $base: ${ex.localizedMessage ?: "Failed"}")
+                }
+
+                val (code, raw, html) = outcome
+
+                if (code in 200..299 && !html && raw.isNotBlank()) {
+                    workingEndpoints[cacheKey] = endpoint
+                    store?.saveWorkingEndpoint(base, endpoint)
+                    return@runCatching pathLabel to parseReply(raw)
+                }
+
+                // Route doesn't exist or server returned SPA index.html fallback -> try next path
+                if (code == 404 || code == 405 || (code in 200..299 && html)) {
+                    lastError = if (html && code in 200..299) {
+                        "HTML page returned on $pathLabel"
+                    } else {
+                        "HTTP $code on $pathLabel"
+                    }
+                    continue
+                }
+
+                // Auth error means we found a REAL endpoint — stop and report clearly
+                if (code == 401 || code == 403) {
+                    error("Endpoint $pathLabel mila, par API key reject hui (${summarizeError(code, raw)}).")
+                }
+
+                // Other errors (400/422/429/5xx) mean the endpoint exists — report clean error
+                error("$pathLabel → ${summarizeError(code, raw)}")
             }
 
-            http.newCall(reqBuilder.build()).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    error("HTTP ${resp.code}: ${raw.take(180)}")
-                }
-                parseReply(raw)
+            if (triedCount > 1) {
+                error(
+                    "Is server ($base) par koi compatible chat API route nahi mila " +
+                        "(/api/chat, /v1/chat/completions, /api/generate, etc. sab 404/HTML). " +
+                        "Apne server ka exact POST API path URL mein add karein (jaise $base/api/your-route)."
+                )
+            } else {
+                error(lastError.ifBlank { "No compatible chat endpoint found at $base" })
             }
         }
     }
 
-    suspend fun testConnection(config: ApiProviderConfig): Result<String> {
+    suspend fun sendChat(
+        config: ApiProviderConfig,
+        systemPrompt: String,
+        userPrompt: String,
+        store: CustomApiStore? = null
+    ): Result<String> = sendChatInternal(config, systemPrompt, userPrompt, store).map { it.second }
+
+    suspend fun testConnection(
+        config: ApiProviderConfig,
+        store: CustomApiStore? = null
+    ): Result<String> {
         if (config.isBuiltinGemini) return Result.success("Built-in Gemini ready (no API key needed)")
-        return sendChat(config, "Reply briefly.", "Say OK").map { reply ->
-            "Connected! Reply: ${reply.take(60)}"
+        return sendChatInternal(config, "Reply briefly.", "Say OK", store).map { (path, reply) ->
+            "Connected via $path! Reply: ${reply.take(60)}"
         }
     }
 
@@ -304,7 +468,32 @@ object CustomApiClient {
     }
 
     private fun parseReply(raw: String): String {
-        val obj = JSONObject(raw)
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return "Empty response from provider."
+
+        // Handle SSE streaming lines if a server streams despite stream=false
+        if (trimmed.startsWith("data:")) {
+            val sb = StringBuilder()
+            trimmed.lineSequence().forEach { line ->
+                val data = line.removePrefix("data:").trim()
+                if (data.isNotBlank() && data != "[DONE]") {
+                    runCatching {
+                        val obj = JSONObject(data)
+                        val delta = obj.optJSONArray("choices")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("delta")
+                            ?.optString("content")
+                        if (!delta.isNullOrEmpty()) sb.append(delta)
+                    }
+                }
+            }
+            if (sb.isNotBlank()) return sb.toString().trim()
+        }
+
+        val obj = runCatching { JSONObject(trimmed) }.getOrNull()
+            ?: return trimmed.take(600)
+
+        // OpenAI chat/completions format
         val choices = obj.optJSONArray("choices")
         if (choices != null && choices.length() > 0) {
             val msg = choices.optJSONObject(0)?.optJSONObject("message")?.optString("content")
@@ -312,10 +501,41 @@ object CustomApiClient {
             val text = choices.optJSONObject(0)?.optString("text")
             if (!text.isNullOrBlank()) return text.trim()
         }
-        for (field in listOf("reply", "response", "text", "content", "output", "message")) {
-            val v = obj.optString(field)
-            if (v.isNotBlank()) return v.trim()
+
+        // Gemini REST format
+        val candidates = obj.optJSONArray("candidates")
+        if (candidates != null && candidates.length() > 0) {
+            val parts = candidates.optJSONObject(0)
+                ?.optJSONObject("content")
+                ?.optJSONArray("parts")
+            val text = parts?.optJSONObject(0)?.optString("text")
+            if (!text.isNullOrBlank()) return text.trim()
         }
-        return raw.take(600).ifBlank { "Empty response from provider." }
+
+        // Anthropic / Responses API content array format
+        val contentArr = obj.optJSONArray("content")
+        if (contentArr != null && contentArr.length() > 0) {
+            val text = contentArr.optJSONObject(0)?.optString("text")
+            if (!text.isNullOrBlank()) return text.trim()
+        }
+
+        // OpenAI Responses API output_text
+        obj.optString("output_text").takeIf { it.isNotBlank() }?.let { return it.trim() }
+
+        // Common custom Express bridge fields
+        for (field in listOf("reply", "response", "text", "content", "output", "message", "answer", "result")) {
+            val v = obj.optString(field)
+            if (v.isNotBlank() && !v.startsWith("{")) return v.trim()
+        }
+
+        // Nested { data: { ... } }
+        obj.optJSONObject("data")?.let { dataObj ->
+            for (field in listOf("reply", "response", "text", "content", "output", "message", "answer", "result")) {
+                val v = dataObj.optString(field)
+                if (v.isNotBlank()) return v.trim()
+            }
+        }
+
+        return trimmed.take(600)
     }
 }

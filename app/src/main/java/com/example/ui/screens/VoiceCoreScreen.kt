@@ -76,6 +76,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.data.ChatMessage
 import com.example.data.DataUiState
 import com.example.data.MemoryCategory
@@ -209,6 +210,28 @@ fun VoiceCoreScreen(
                             .size(34.dp)
                             .clip(CircleShape)
                     )
+                } else {
+                    Surface(
+                        shape = CircleShape,
+                        color = VoidObsidian,
+                        border = BorderStroke(
+                            1.dp,
+                            Brush.linearGradient(listOf(PlasmaViolet, ElectricCyan))
+                        ),
+                        modifier = Modifier
+                            .size(38.dp)
+                            .testTag("header_kairo_logo")
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_kairo_logo),
+                            contentDescription = "Kairo AI logo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(1.dp)
+                                .clip(CircleShape)
+                        )
+                    }
                 }
                 Column {
                     Text(

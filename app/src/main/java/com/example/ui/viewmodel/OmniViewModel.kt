@@ -276,7 +276,7 @@ class OmniViewModel(
                 } else trimmed
                 val reply = if (activeProvider != null && !activeProvider.isBuiltinGemini && image == null) {
                     val sysPrompt = aiEngine.composeSystemPrompt(soul, memories, persona.personaPrompt, persona.genderGrammarRule)
-                    CustomApiClient.sendChat(activeProvider, sysPrompt, promptForModel).getOrThrow()
+                    CustomApiClient.sendChat(activeProvider, sysPrompt, promptForModel, apiStore).getOrThrow()
                 } else {
                     aiEngine.streamChatReply(
                         soul = soul,

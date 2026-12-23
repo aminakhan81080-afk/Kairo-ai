@@ -158,7 +158,7 @@ fun HubConnectorsAndApisSection(
                                         value = urlDraft,
                                         onValueChange = { urlDraft = it },
                                         label = { Text(if (p.isUniversalBridge) "Bridge HTTPS URL" else "Base HTTPS URL") },
-                                        placeholder = { Text("https://your-server.example.com") },
+                                        placeholder = { Text(if (p.isUniversalBridge) "https://your-server.com (or /api/... path)" else "https://api.openai.com/v1") },
                                         singleLine = true,
                                         colors = fieldColors(ElectricCyan),
                                         shape = RoundedCornerShape(12.dp),
@@ -212,7 +212,7 @@ fun HubConnectorsAndApisSection(
                                             testing = true
                                             testStatus = "Testing ${p.name}..."
                                             scope.launch {
-                                                val res = CustomApiClient.testConnection(cfg)
+                                                val res = CustomApiClient.testConnection(cfg, apiStore)
                                                 testing = false
                                                 testStatus = res.fold(
                                                     onSuccess = { "✅ $it" },
