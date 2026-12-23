@@ -6,7 +6,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.accessibilityservice.AccessibilityService
+import android.app.AppOpsManager
 import android.os.Build
+import android.os.PowerManager
+import android.os.Process
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -27,15 +30,17 @@ import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.BatterySaver
+import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
@@ -63,6 +68,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.LocalEnterFloatingPip
 import com.example.device.KairoAccessibilityService
 import com.example.device.KairoNotificationListenerService
 import com.example.hub.HubTab
@@ -82,6 +88,7 @@ import com.example.ui.theme.TextSecondary
 @Composable
 fun HubPermissionsCard(viewModel: HubViewModel) {
     val context = LocalContext.current
+    val enterFloatingPip = LocalEnterFloatingPip.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var refreshTick by remember { mutableIntStateOf(0) }
 
@@ -99,6 +106,10 @@ fun HubPermissionsCard(viewModel: HubViewModel) {
             add(Manifest.permission.CAMERA)
             add(Manifest.permission.ACCESS_FINE_LOCATION)
             add(Manifest.permission.ACCESS_COARSE_LOCATION)
+            add(Manifest.permission.READ_CONTACTS)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(Manifest.permission.BLUETOOTH_CONNECT)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
             }
@@ -133,13 +144,22 @@ fun HubPermissionsCard(viewModel: HubViewModel) {
     val micOk = remember(refreshTick) { hasPerm(context, Manifest.permission.RECORD_AUDIO) }
     val camOk = remember(refreshTick) { hasPerm(context, Manifest.permission.CAMERA) }
     val locOk = remember(refreshTick) { hasPerm(context, Manifest.permission.ACCESS_FINE_LOCATION) || hasPerm(context, Manifest.permission.ACCESS_COARSE_LOCATION) }
+    val contactsOk = remember(refreshTick) { hasPerm(context, Manifest.permission.READ_CONTACTS) }
+    val bluetoothOk = remember(refreshTick) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            hasPerm(context, Manifest.permission.BLUETOOTH_CONNECT)
+        } else true
+    }
     val notifOk = remember(refreshTick) {
         val runtime = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             hasPerm(context, Manifest.permission.POST_NOTIFICATIONS)
         } else true
         runtime && NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
-    val overlayOk = remember(refreshTick) { Settings.canDrawOverlays(context) }
+    val pipSupported = remember { Build.VERSION.SDK_INT >= Build.VERSION_CODES.O }
+    val usageOk = remember(refreshTick) { isUsageAccessGranted(context) }
+    val batteryUnrestrictedOk = remember(refreshTick) { isIgnoringBatteryOpt(context) }
+    val defaultAssistOk = remember(refreshTick) { isKairoDefaultAssistant(context) }
     val accessConnected by KairoAccessibilityService.connected.collectAsStateWithLifecycle()
     val notifConnected by KairoNotificationListenerService.connected.collectAsStateWithLifecycle()
     val recentNotifs by KairoNotificationListenerService.recent.collectAsStateWithLifecycle()
@@ -149,7 +169,9 @@ fun HubPermissionsCard(viewModel: HubViewModel) {
     val notifListenerEnabled = remember(refreshTick, notifConnected) {
         NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName) || notifConnected
     }
-    val allRuntimeOk = micOk && camOk && locOk && notifOk
+    val grantedRuntimeCount = listOf(micOk, camOk, locOk, contactsOk, bluetoothOk, notifOk).count { it }
+    val totalRuntimeCount = 6
+    val allRuntimeOk = grantedRuntimeCount == totalRuntimeCount
 
     GlassCard(borderColor = if (allRuntimeOk) SignalEmerald.copy(alpha = 0.55f) else AmberWarn.copy(alpha = 0.55f)) {
         Row(
@@ -211,6 +233,16 @@ fun HubPermissionsCard(viewModel: HubViewModel) {
         PermStatusRow("Location / GPS (Radar)", Icons.Rounded.LocationOn, locOk, "Grant") {
             multiLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
         }
+        PermStatusRow("Contacts (WhatsApp & Calls)", Icons.Rounded.Contacts, contactsOk, "Grant") {
+            multiLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS))
+        }
+        PermStatusRow("Nearby Devices (BT Headset)", Icons.Rounded.BluetoothAudio, bluetoothOk, "Grant") {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                multiLauncher.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT))
+            } else {
+                openSettingsSafe(context, Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+            }
+        }
         PermStatusRow("Notifications", Icons.Rounded.Notifications, notifOk, "Grant") {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasPerm(context, Manifest.permission.POST_NOTIFICATIONS)) {
                 multiLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
@@ -255,11 +287,8 @@ fun HubPermissionsCard(viewModel: HubViewModel) {
         Text("SYSTEM ACCESS SHORTCUTS", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.Bold)
         Spacer(modifier = Modifier.height(4.dp))
 
-        PermStatusRow("Floating Screen / Overlay", Icons.Rounded.Layers, overlayOk, "Settings") {
-            openSettingsSafe(
-                context,
-                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-            )
+        PermStatusRow("Floating Window (PiP Mode)", Icons.Rounded.PictureInPictureAlt, pipSupported, "Float") {
+            enterFloatingPip()
         }
         PermStatusRow("Accessibility Helper (Kairo)", Icons.Rounded.AccessibilityNew, accessEnabled, "Enable") {
             openSettingsSafe(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -339,16 +368,21 @@ fun HubPermissionsCard(viewModel: HubViewModel) {
                 }
             }
         }
-        PermStatusRow("Default Assistant / Voice", Icons.Rounded.RecordVoiceOver, false, "Settings") {
+        PermStatusRow("Default Assistant / Voice", Icons.Rounded.RecordVoiceOver, defaultAssistOk, "Settings") {
             openSettingsSafe(context, Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
         }
-        PermStatusRow("App Usage Access", Icons.Rounded.Speed, false, "Settings") {
+        PermStatusRow("App Usage Access", Icons.Rounded.Speed, usageOk, "Enable") {
             openSettingsSafe(context, Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
         }
-        PermStatusRow("Battery Optimization", Icons.Rounded.BatterySaver, false, "Settings") {
+        PermStatusRow("Battery Optimization", Icons.Rounded.BatterySaver, batteryUnrestrictedOk, "Settings") {
             openSettingsSafe(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         }
-        PermStatusRow("All App Permissions", Icons.Rounded.Settings, false, "Open") {
+        PermStatusRow(
+            label = "All App Permissions ($grantedRuntimeCount/$totalRuntimeCount Active)",
+            icon = Icons.Rounded.Settings,
+            granted = allRuntimeOk,
+            actionLabel = "Open"
+        ) {
             openSettingsSafe(
                 context,
                 Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
@@ -356,7 +390,7 @@ fun HubPermissionsCard(viewModel: HubViewModel) {
         }
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "Kairo Assistant Helper & Notification Digest are now registered inside Android Settings (opt-in, local-only, no password reading). Photos & files use Android's safe Photo/Document Pickers.",
+            text = "Included & registered: Microphone, Camera, Location, Contacts, Nearby Devices (BT), Notifications, Accessibility Helper, Notification Digest, App Usage Access, Digital Assistant & Battery. Play-restricted permissions (SYSTEM_ALERT_WINDOW, broad Storage/Media, SMS/Call Log) are intentionally replaced with PiP Floating Window, Android Photo Picker/SAF, and safe dial/WhatsApp intents.",
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary
         )
@@ -401,6 +435,34 @@ private fun isKairoAccessibilityEnabled(context: Context): Boolean {
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
         ).orEmpty()
         enabled.contains("${context.packageName}/", ignoreCase = true)
+    }.getOrDefault(false)
+}
+
+private fun isUsageAccessGranted(context: Context): Boolean {
+    return runCatching {
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
+        }
+        mode == AppOpsManager.MODE_ALLOWED
+    }.getOrDefault(false)
+}
+
+private fun isIgnoringBatteryOpt(context: Context): Boolean {
+    return runCatching {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        pm.isIgnoringBatteryOptimizations(context.packageName)
+    }.getOrDefault(false)
+}
+
+private fun isKairoDefaultAssistant(context: Context): Boolean {
+    return runCatching {
+        val assist = Settings.Secure.getString(context.contentResolver, "assistant").orEmpty()
+        val voice = Settings.Secure.getString(context.contentResolver, "voice_interaction_service").orEmpty()
+        assist.contains(context.packageName) || voice.contains(context.packageName)
     }.getOrDefault(false)
 }
 

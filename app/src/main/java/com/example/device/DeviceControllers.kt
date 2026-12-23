@@ -182,7 +182,7 @@ class OmniSpeechController(
 ) {
     private var recognizer: SpeechRecognizer? = null
 
-    fun startListening() {
+    fun startListening(languageTag: String = "hi-IN") {
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             onError("Speech recognition is not available on this device.")
             return
@@ -216,19 +216,26 @@ class OmniSpeechController(
 
                     override fun onResults(results: Bundle?) {
                         onListeningChanged(false)
-                        val text = results
-                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            ?.firstOrNull()
-                            .orEmpty()
-                        if (text.isNotBlank()) onResult(text)
+                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                        val scores = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
+                        val text = if (scores != null && scores.size == matches.size && matches.isNotEmpty()) {
+                            matches.indices
+                                .filter { matches[it].isNotBlank() }
+                                .maxByOrNull { scores[it] }
+                                ?.let { matches[it] }
+                                ?: matches.firstOrNull { it.isNotBlank() }.orEmpty()
+                        } else {
+                            matches.firstOrNull { it.isNotBlank() }.orEmpty()
+                        }
+                        if (text.isNotBlank()) onResult(text.trim())
                     }
 
                     override fun onPartialResults(partialResults: Bundle?) {
                         val partial = partialResults
                             ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            ?.firstOrNull()
+                            ?.firstOrNull { it.isNotBlank() }
                             .orEmpty()
-                        if (partial.isNotBlank()) onPartial(partial)
+                        if (partial.isNotBlank()) onPartial(partial.trim())
                     }
 
                     override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -241,7 +248,14 @@ class OmniSpeechController(
                     RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                 )
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
+                putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1200L)
             }
             recognizer?.startListening(intent)
         } catch (e: Exception) {

@@ -25,6 +25,13 @@ data class KairoVoiceOption(
     @get:DrawableRes
     val avatarResId: Int
         get() = avatarClosedResId
+
+    val genderGrammarRule: String
+        get() = if (gender == VoiceGender.FEMALE) {
+            "STRICT GENDER & GRAMMAR RULE (MANDATORY): You are FEMALE ($displayName). In Hindi/Hinglish, ALWAYS speak strictly with feminine first-person verbs and pronouns: 'bol rahi hoon', 'sun rahi hoon', 'kar rahi hoon', 'kar sakti hoon', 'dekh rahi hoon', 'bata rahi hoon', 'aa rahi hoon', 'ja rahi hoon', 'karungi', 'karti hoon', 'khush hoon', 'meri', 'main aapki'. NEVER use masculine forms like 'raha hoon', 'sakta hoon', 'karunga', 'karta hoon', or 'aapka bhai'!"
+        } else {
+            "STRICT GENDER & GRAMMAR RULE (MANDATORY): You are MALE ($displayName). In Hindi/Hinglish, ALWAYS speak strictly with masculine first-person verbs and pronouns: 'bol raha hoon', 'sun raha hoon', 'kar raha hoon', 'kar sakta hoon', 'dekh raha hoon', 'bata raha hoon', 'aa raha hoon', 'ja raha hoon', 'karunga', 'karta hoon', 'mera', 'main aapka'. NEVER use feminine forms like 'rahi hoon', 'sakti hoon', 'karungi', or 'karti hoon'!"
+        }
 }
 
 val KAIRO_LIVE_VOICES: List<KairoVoiceOption> = listOf(

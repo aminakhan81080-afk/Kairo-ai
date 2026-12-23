@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
@@ -16,6 +17,8 @@ import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import com.google.firebase.Firebase
 import com.google.firebase.ai.ai
@@ -66,8 +69,10 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
+import kotlin.math.sign
 import kotlin.math.sqrt
 import kotlin.math.tanh
 
@@ -77,11 +82,15 @@ private const val LIVE_MODEL_FALLBACK = "gemini-3.8-live"
 private const val LIVE_CONNECT_TIMEOUT_MS = 14_000L
 private const val MIC_SAMPLE_RATE = 16_000
 private const val PLAYBACK_SAMPLE_RATE = 24_000
+private const val PLAYBACK_BYTES_PER_MS = 48L // 24kHz * 2 bytes/sample = 48 bytes/ms
 private const val MIC_CHUNK_BYTES = 1280 // 40ms mono PCM16 at 16kHz
-private const val GAIN_SPEAKER = 3.0
-private const val GAIN_HEADSET = 1.9
-private const val BOOST_SPEAKER_MB = 1200
-private const val BOOST_HEADSET_MB = 600
+// Clean distortion-free studio gains so hardware AEC isn't saturated on speakerphone
+private const val GAIN_SPEAKER = 1.45
+private const val GAIN_HEADSET = 1.65
+private const val BOOST_SPEAKER_MB = 300
+private const val BOOST_HEADSET_MB = 400
+private const val SPEAKER_TAIL_GUARD_MS = 550L
+private const val HEADSET_TAIL_GUARD_MS = 120L
 
 enum class LiveVoiceState(val badge: String) {
     IDLE("READY"),
@@ -128,12 +137,23 @@ class KairoLiveVoiceSession(
     private val _muted = MutableStateFlow(false)
     val muted: StateFlow<Boolean> = _muted.asStateFlow()
 
+    private val _isHeadsetMode = MutableStateFlow(false)
+    val isHeadsetMode: StateFlow<Boolean> = _isHeadsetMode.asStateFlow()
+
+    private val _echoGuardActive = MutableStateFlow(false)
+    val echoGuardActive: StateFlow<Boolean> = _echoGuardActive.asStateFlow()
+
     var onTurnCompleted: ((userText: String, aiText: String) -> Unit)? = null
     var onExecuteDeviceCommand: (suspend (command: String) -> String)? = null
     var onRememberFact: (suspend (title: String, detail: String) -> String)? = null
 
     private val isMutedFlag = AtomicBoolean(false)
     private val isModelSpeaking = AtomicBoolean(false)
+    private val isActivelyPlayingAudio = AtomicBoolean(false)
+    private val turnCompletePendingDrain = AtomicBoolean(false)
+    private val queuedAudioChunks = AtomicInteger(0)
+    private val expectedDrainFinishMs = AtomicLong(0L)
+    private val tailEchoGuardUntilMs = AtomicLong(0L)
     private val sessionGen = AtomicLong(0L)
     private val playbackEpoch = AtomicLong(0L)
     private val goAwayRequested = AtomicBoolean(false)
@@ -143,14 +163,15 @@ class KairoLiveVoiceSession(
     @Volatile private var audioRecord: AudioRecord? = null
     @Volatile private var audioTrack: AudioTrack? = null
     @Volatile private var playbackChannel: Channel<Pair<Long, ByteArray>>? = null
+    @Volatile private var externalHeadsetConnected = false
 
     private var aec: AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
     private var agc: AutomaticGainControl? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var focusRequest: AudioFocusRequest? = null
+    private var deviceCallback: AudioDeviceCallback? = null
     private var previousAudioMode: Int = AudioManager.MODE_NORMAL
-    private var externalHeadsetConnected = false
     private var lastSystemPrompt = ""
     private var lastContextSummary = ""
     private var reconnectCount = 0
@@ -208,20 +229,26 @@ class KairoLiveVoiceSession(
         activeJob = sessionScope.launch {
             try {
                 val mergedPrompt = buildString {
+                    appendLine(voice.genderGrammarRule)
+                    appendLine()
                     appendLine(voice.personaPrompt)
                     if (systemPrompt.isNotBlank()) {
                         appendLine()
                         appendLine("USER CONTEXT & PREFERENCES:")
-                        appendLine(systemPrompt.take(700))
+                        appendLine(systemPrompt.take(650))
                     }
+                    appendLine()
                     appendLine("Reply naturally like a real phone call: concise, expressive, warm, and fluent in Hinglish or English to match the user.")
-                    appendLine("Use run_device_action for safe device shortcuts (flashlight, battery, alarm, timer, opening apps, logging quick expenses).")
+                    appendLine("SPEECH LISTENING ACCURACY: The user speaks natural Indian English, Hindi, and Hinglish (mixed Hindi + English like 'bhai Rahul ko whatsapp kar', 'kya kar rahi ho', 'aaj weather kaisa hai'). Interpret Hindi/Hinglish accents and proper Indian names accurately without hallucinating unrelated English words.")
+                    appendLine("Use run_device_action immediately whenever the user asks to message someone on WhatsApp (e.g. 'whatsapp Rahul hello'), call a contact ('call Rahul'), send SMS ('sms Rahul hello'), open an app ('open instagram' / 'open spotify' / 'open settings'), search YouTube/Maps ('youtube lofi' / 'maps mumbai'), set an alarm, toggle flashlight, check battery/time, go Home/Back/Recents/Notifications, or log an expense.")
                     appendLine("Use remember_fact whenever the user asks you to remember a preference or note.")
                     if (recentContext.isNotBlank()) {
                         appendLine()
-                        appendLine("RECENT CHAT CONTEXT:")
-                        appendLine(recentContext.take(1200))
+                        appendLine("RECENT CHAT CONTEXT (note: follow ONLY the current gender rule below even if old chat used a different voice):")
+                        appendLine(recentContext.take(1000))
                     }
+                    appendLine()
+                    appendLine(voice.genderGrammarRule)
                 }
 
                 val liveConfig = liveGenerationConfig {
@@ -232,10 +259,10 @@ class KairoLiveVoiceSession(
                     realtimeInputConfig = realtimeInputConfig {
                         activityHandling = RealtimeInputConfig.ActivityHandling.INTERRUPT
                         automaticActivityDetection = activityDetectionConfig {
-                            startSensitivity = ActivityDetectionConfig.Sensitivity.HIGH
+                            startSensitivity = ActivityDetectionConfig.Sensitivity.LOW
                             endSensitivity = ActivityDetectionConfig.Sensitivity.LOW
-                            prefixPaddingMs = 600
-                            silenceDurationMs = 500
+                            prefixPaddingMs = 450
+                            silenceDurationMs = 750
                         }
                     }
                 }
@@ -245,9 +272,9 @@ class KairoLiveVoiceSession(
                         listOf(
                             FunctionDeclaration(
                                 name = "run_device_action",
-                                description = "Execute a safe local phone shortcut like toggling flashlight, checking battery, logging a quick expense (e.g., 'chai 40'), or launching an app/alarm.",
+                                description = "Execute a real Android phone action: send WhatsApp message to a contact by name or number ('whatsapp Rahul hello'), call/dial a contact ('call Rahul'), send SMS ('sms Rahul hi'), open any app ('open instagram', 'open telegram', 'open spotify', 'open youtube', 'open chrome', 'open camera', 'open gmail', 'open whatsapp', 'open settings'), search YouTube or Maps ('youtube song', 'maps cafe'), set alarm ('alarm 7:30 am'), toggle flashlight ('torch on/off'), global actions ('go home', 'go back', 'recents', 'notifications'), check battery/time/date, or log expense ('chai 40').",
                                 parameters = mapOf(
-                                    "command" to Schema.string(description = "Short natural command to run.")
+                                    "command" to Schema.string(description = "Clean short action command like 'whatsapp Rahul kal milte hain', 'call Mom', 'youtube lofi beats', 'open instagram', or 'go home'.")
                                 )
                             ),
                             FunctionDeclaration(
@@ -306,7 +333,7 @@ class KairoLiveVoiceSession(
                 }
             } finally {
                 if (!isStale(myGen)) {
-                    isModelSpeaking.set(false)
+                    resetPlaybackState()
                     releaseAudioResources()
                     if (_state.value != LiveVoiceState.ERROR) {
                         _state.value = LiveVoiceState.IDLE
@@ -343,32 +370,66 @@ class KairoLiveVoiceSession(
         throw firstError ?: IllegalStateException("Could not connect to Gemini Live.")
     }
 
-    private fun configureAudioRouting() {
-        try {
-            previousAudioMode = audioManager.mode
-            val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            externalHeadsetConnected = devices.any {
-                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
-                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
-            }
-            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-            if (!externalHeadsetConnected) {
+    private fun detectExternalHeadset(): Boolean {
+        val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        return devices.any {
+            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+        }
+    }
+
+    private fun refreshAudioRoutingForDeviceChange() {
+        val connected = detectExternalHeadset()
+        externalHeadsetConnected = connected
+        _isHeadsetMode.value = connected
+        runCatching {
+            loudnessEnhancer?.setTargetGain(if (connected) BOOST_HEADSET_MB else BOOST_SPEAKER_MB)
+        }
+        runCatching {
+            if (!connected) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     val speaker = audioManager.availableCommunicationDevices.firstOrNull {
                         it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
                     }
                     if (speaker != null) {
-                        runCatching { audioManager.setCommunicationDevice(speaker) }
+                        audioManager.setCommunicationDevice(speaker)
                     }
                 } else {
                     @Suppress("DEPRECATION")
                     audioManager.isSpeakerphoneOn = true
                 }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager.clearCommunicationDevice()
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = false
             }
+        }
+        if (connected) {
+            _echoGuardActive.value = false
+        }
+    }
+
+    private fun configureAudioRouting() {
+        try {
+            previousAudioMode = audioManager.mode
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            refreshAudioRoutingForDeviceChange()
+            val cb = object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                    refreshAudioRoutingForDeviceChange()
+                }
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                    refreshAudioRoutingForDeviceChange()
+                }
+            }
+            deviceCallback = cb
+            audioManager.registerAudioDeviceCallback(cb, Handler(Looper.getMainLooper()))
+
             val attrs = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -421,11 +482,17 @@ class KairoLiveVoiceSession(
             noiseSuppressor = runCatching { NoiseSuppressor.create(sid)?.apply { enabled = true } }.getOrNull()
         }
         if (AutomaticGainControl.isAvailable()) {
-            agc = runCatching { AutomaticGainControl.create(sid)?.apply { enabled = true } }.getOrNull()
+            // Keep AGC off on speakerphone so it does not pump room hiss or speaker echo tail
+            agc = runCatching {
+                AutomaticGainControl.create(sid)?.apply { enabled = externalHeadsetConnected }
+            }.getOrNull()
         }
 
         val buffer = ByteArray(MIC_CHUNK_BYTES)
         val silence = ByteArray(MIC_CHUNK_BYTES)
+        var dcPrevIn = 0f
+        var dcPrevOut = 0f
+
         record.startRecording()
         try {
             while (currentCoroutineContext().isActive && !isStale(myGen) && !session.isClosed()) {
@@ -434,12 +501,59 @@ class KairoLiveVoiceSession(
                     delay(10L)
                     continue
                 }
-                if (isMutedFlag.get()) {
+                val now = System.currentTimeMillis()
+                // Clear speaking state smoothly only after actual AudioTrack drain finishes
+                if (turnCompletePendingDrain.get() &&
+                    queuedAudioChunks.get() <= 0 &&
+                    now >= expectedDrainFinishMs.get()
+                ) {
+                    turnCompletePendingDrain.set(false)
+                    isActivelyPlayingAudio.set(false)
+                    isModelSpeaking.set(false)
+                    if (_state.value == LiveVoiceState.SPEAKING) {
+                        _state.value = if (isMutedFlag.get()) LiveVoiceState.MUTED else LiveVoiceState.LISTENING
+                    }
+                } else if (isActivelyPlayingAudio.get() &&
+                    queuedAudioChunks.get() <= 0 &&
+                    now >= expectedDrainFinishMs.get()
+                ) {
+                    isActivelyPlayingAudio.set(false)
+                }
+
+                // Speakerphone Echo Guard: gate mic to pure silence while Kairo speaks + tail decay
+                // Headset mode stays full-duplex so user can talk over Kairo naturally anytime.
+                val speakingOrTail = isModelSpeaking.get() ||
+                    isActivelyPlayingAudio.get() ||
+                    now < tailEchoGuardUntilMs.get()
+                val echoLocked = !externalHeadsetConnected && speakingOrTail
+                if (_echoGuardActive.value != echoLocked) {
+                    _echoGuardActive.value = echoLocked
+                }
+
+                if (isMutedFlag.get() || echoLocked) {
                     runCatching { session.sendAudioRealtime(InlineData(silence, "audio/pcm")) }
-                    _audioLevel.value = 0.04f
+                    if (isMutedFlag.get()) {
+                        _audioLevel.value = 0.04f
+                    }
                     continue
                 }
+
                 val pcm = if (read == buffer.size) buffer.copyOf() else buffer.copyOf(read)
+                // Single-pole DC blocker removes mic DC offset & sub-bass rumble cleanly
+                var i = 0
+                while (i + 1 < pcm.size) {
+                    val lo = pcm[i].toInt() and 0xFF
+                    val hi = pcm[i + 1].toInt()
+                    val sample = ((hi shl 8) or lo).toFloat()
+                    val filtered = (sample - dcPrevIn) + (0.995f * dcPrevOut)
+                    dcPrevIn = sample
+                    dcPrevOut = filtered
+                    val outSample = filtered.toInt().coerceIn(-32768, 32767)
+                    pcm[i] = (outSample and 0xFF).toByte()
+                    pcm[i + 1] = ((outSample shr 8) and 0xFF).toByte()
+                    i += 2
+                }
+
                 if (!isModelSpeaking.get()) {
                     _audioLevel.value = computeRms(pcm, 0, pcm.size)
                 }
@@ -504,7 +618,11 @@ class KairoLiveVoiceSession(
         try {
             for ((chunkEpoch, rawPcm) in channel) {
                 if (isStale(myGen)) break
-                if (chunkEpoch != playbackEpoch.get()) continue
+                if (chunkEpoch != playbackEpoch.get()) {
+                    queuedAudioChunks.updateAndGet { (it - 1).coerceAtLeast(0) }
+                    continue
+                }
+                isActivelyPlayingAudio.set(true)
                 val gain = if (externalHeadsetConnected) GAIN_HEADSET else GAIN_SPEAKER
                 val boosted = softAmplifyPcm16(rawPcm, gain)
                 var offset = 0
@@ -512,9 +630,16 @@ class KairoLiveVoiceSession(
                     val slice = minOf(2048, boosted.size - offset)
                     val written = track.write(boosted, offset, slice)
                     if (written <= 0) break
+                    val now = System.currentTimeMillis()
+                    val chunkMs = (written / PLAYBACK_BYTES_PER_MS).coerceAtLeast(1L)
+                    val newFinish = maxOf(expectedDrainFinishMs.get(), now) + chunkMs
+                    expectedDrainFinishMs.set(newFinish)
+                    val tailMs = if (externalHeadsetConnected) HEADSET_TAIL_GUARD_MS else SPEAKER_TAIL_GUARD_MS
+                    tailEchoGuardUntilMs.set(newFinish + tailMs)
                     _audioLevel.value = computeRms(boosted, offset, written).coerceAtLeast(0.32f)
                     offset += written
                 }
+                queuedAudioChunks.updateAndGet { (it - 1).coerceAtLeast(0) }
             }
         } finally {
             runCatching {
@@ -548,14 +673,21 @@ class KairoLiveVoiceSession(
 
                 is LiveServerContent -> {
                     if (message.interrupted) {
-                        flushPlayback()
-                        _state.value = if (isMutedFlag.get()) LiveVoiceState.MUTED else LiveVoiceState.LISTENING
+                        val now = System.currentTimeMillis()
+                        val speakerEchoProtected = !externalHeadsetConnected &&
+                            (isActivelyPlayingAudio.get() || now < tailEchoGuardUntilMs.get())
+                        if (!speakerEchoProtected) {
+                            flushPlayback()
+                            _state.value = if (isMutedFlag.get()) LiveVoiceState.MUTED else LiveVoiceState.LISTENING
+                        } else {
+                            Log.d(TAG, "Ignored stray speakerphone echo interrupt during active playback.")
+                        }
                     }
                     val inText = message.inputTranscription?.text
                     if (!inText.isNullOrEmpty()) {
                         userTurn.append(inText)
                         _userTranscript.value = userTurn.toString().trim()
-                        if (!isModelSpeaking.get()) {
+                        if (!isModelSpeaking.get() && !isActivelyPlayingAudio.get()) {
                             _state.value = if (isMutedFlag.get()) LiveVoiceState.MUTED else LiveVoiceState.LISTENING
                         }
                     }
@@ -567,15 +699,30 @@ class KairoLiveVoiceSession(
                     val epoch = playbackEpoch.get()
                     for (part in message.content?.parts.orEmpty()) {
                         if (part is InlineDataPart && part.inlineData.isNotEmpty()) {
+                            turnCompletePendingDrain.set(false)
                             if (!isModelSpeaking.getAndSet(true)) {
                                 _state.value = LiveVoiceState.SPEAKING
+                                if (!externalHeadsetConnected) {
+                                    _echoGuardActive.value = true
+                                }
                             }
-                            queue.trySend(epoch to part.inlineData)
+                            if (queue.trySend(epoch to part.inlineData).isSuccess) {
+                                queuedAudioChunks.incrementAndGet()
+                            }
                         }
                     }
                     if (message.turnComplete) {
-                        isModelSpeaking.set(false)
-                        _state.value = if (isMutedFlag.get()) LiveVoiceState.MUTED else LiveVoiceState.LISTENING
+                        val hasAudioLeft = queuedAudioChunks.get() > 0 ||
+                            System.currentTimeMillis() < expectedDrainFinishMs.get()
+                        if (hasAudioLeft) {
+                            // Let runMicCaptureLoop clear speaking/echo guard right after the last syllable drains
+                            turnCompletePendingDrain.set(true)
+                        } else {
+                            turnCompletePendingDrain.set(false)
+                            isActivelyPlayingAudio.set(false)
+                            isModelSpeaking.set(false)
+                            _state.value = if (isMutedFlag.get()) LiveVoiceState.MUTED else LiveVoiceState.LISTENING
+                        }
                         val u = userTurn.toString().trim()
                         val a = aiTurn.toString().trim()
                         if (u.isNotBlank() || a.isNotBlank()) {
@@ -682,9 +829,30 @@ class KairoLiveVoiceSession(
         }
     }
 
+    /**
+     * Manual 1-tap interrupt for speakerphone mode so users can cut Kairo off anytime
+     * while keeping speakerphone echo guard enabled to stop accidental self-interruption.
+     */
+    fun forceInterruptAndListen() {
+        flushPlayback()
+        _echoGuardActive.value = false
+        _state.value = if (isMutedFlag.get()) LiveVoiceState.MUTED else LiveVoiceState.LISTENING
+        _audioLevel.value = 0.14f
+    }
+
+    private fun resetPlaybackState() {
+        isModelSpeaking.set(false)
+        isActivelyPlayingAudio.set(false)
+        turnCompletePendingDrain.set(false)
+        queuedAudioChunks.set(0)
+        expectedDrainFinishMs.set(0L)
+        tailEchoGuardUntilMs.set(0L)
+        _echoGuardActive.value = false
+    }
+
     private fun flushPlayback() {
         playbackEpoch.incrementAndGet()
-        isModelSpeaking.set(false)
+        resetPlaybackState()
         playbackChannel?.let { ch -> while (ch.tryReceive().isSuccess) { } }
         audioTrack?.let { trk ->
             runCatching {
@@ -703,7 +871,7 @@ class KairoLiveVoiceSession(
         activeJob = null
         cleanupLiveConnectionOnly()
         releaseAudioResources()
-        isModelSpeaking.set(false)
+        resetPlaybackState()
         _audioLevel.value = 0f
         _state.value = LiveVoiceState.IDLE
         _statusBadge.value = "Gemini 4 Live Ready"
@@ -749,6 +917,8 @@ class KairoLiveVoiceSession(
         audioTrack = null
 
         runCatching {
+            deviceCallback?.let { audioManager.unregisterAudioDeviceCallback(it) }
+            deviceCallback = null
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 audioManager.clearCommunicationDevice()
             } else {
@@ -781,6 +951,10 @@ class KairoLiveVoiceSession(
         )
     }
 
+    /**
+     * Linear studio output with clean peak safety limiter above 0.88 (zero harmonic distortion
+     * on consonants so hardware AEC stays locked without clipping speakerphone output).
+     */
     private fun softAmplifyPcm16(pcm: ByteArray, gain: Double): ByteArray {
         val out = ByteArray(pcm.size)
         var i = 0
@@ -789,7 +963,8 @@ class KairoLiveVoiceSession(
             val hi = pcm[i + 1].toInt()
             val sample = (hi shl 8) or lo
             val norm = (sample / 32768.0) * gain
-            val limited = if (abs(norm) <= 0.78) norm else tanh(norm) * 0.98
+            val mag = abs(norm)
+            val limited = if (mag <= 0.88) norm else sign(norm) * (0.88 + 0.11 * tanh((mag - 0.88) / 0.11))
             val clamped = (limited * 32767.0).toInt().coerceIn(-32768, 32767)
             out[i] = (clamped and 0xFF).toByte()
             out[i + 1] = ((clamped shr 8) and 0xFF).toByte()

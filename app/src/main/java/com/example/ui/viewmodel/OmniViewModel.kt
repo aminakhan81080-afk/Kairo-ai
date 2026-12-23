@@ -220,6 +220,7 @@ class OmniViewModel(
     fun sendChatMessage(
         prompt: String,
         image: Bitmap? = null,
+        onRunDeviceCommand: ((String) -> String?)? = null,
         onSpeakReply: (String) -> Unit
     ) {
         val trimmed = prompt.trim()
@@ -230,6 +231,11 @@ class OmniViewModel(
         if (trigger.isNotBlank() && trimmed.contains(trigger, ignoreCase = true)) {
             triggerEmergencyAlertDraft(onSpeak = onSpeakReply)
         }
+
+        // Fast-path: Execute real phone/app commands directly from Core chat too!
+        val localOutcomeNote = if (image == null && onRunDeviceCommand != null) {
+            onRunDeviceCommand(trimmed)
+        } else null
 
         _chatError.value = null
         val userMsg = ChatMessage(
@@ -258,17 +264,21 @@ class OmniViewModel(
                 if (activeProvider != null) {
                     _activeProviderName.value = activeProvider.name
                 }
+                val promptForModel = if (!localOutcomeNote.isNullOrBlank()) {
+                    "User asked: \"$trimmed\".\nI ALREADY executed this Android action on the phone: $localOutcomeNote.\nConfirm warmly in 1-2 short natural sentences matching your exact persona & gender grammar!"
+                } else trimmed
                 val reply = if (activeProvider != null && !activeProvider.isBuiltinGemini && image == null) {
-                    val sysPrompt = aiEngine.composeSystemPrompt(soul, memories, persona.personaPrompt)
-                    CustomApiClient.sendChat(activeProvider, sysPrompt, trimmed).getOrThrow()
+                    val sysPrompt = aiEngine.composeSystemPrompt(soul, memories, persona.personaPrompt, persona.genderGrammarRule)
+                    CustomApiClient.sendChat(activeProvider, sysPrompt, promptForModel).getOrThrow()
                 } else {
                     aiEngine.streamChatReply(
                         soul = soul,
                         memories = memories,
                         history = aiHistory.toList(),
-                        userPrompt = trimmed,
+                        userPrompt = promptForModel,
                         image = image,
                         personaHint = persona.personaPrompt,
+                        genderRule = persona.genderGrammarRule,
                         onChunk = { accumulated ->
                             _messages.value = _messages.value.map { msg ->
                                 if (msg.id == assistantMsgId) {
@@ -364,12 +374,14 @@ class OmniViewModel(
         val persona = _selectedVoice.value
         val memories = currentMemories().take(8).joinToString("; ") { "${it.title}: ${it.content.take(90)}" }
         return buildString {
+            appendLine(persona.genderGrammarRule)
             appendLine("You are ${persona.displayName} (inside ${soul.assistantName}), tone: ${soul.resolvedTone().label}, preferred language: ${soul.resolvedLanguage().label}.")
             appendLine(persona.personaPrompt)
             appendLine(soul.systemPrompt)
             if (memories.isNotBlank()) {
                 appendLine("Known Vault facts: $memories")
             }
+            appendLine(persona.genderGrammarRule)
         }
     }
 

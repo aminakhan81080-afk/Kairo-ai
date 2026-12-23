@@ -114,6 +114,7 @@ fun VoiceCoreScreen(
     onOpenLiveVoice: () -> Unit,
     onOpenHub: () -> Unit,
     onVoiceSelected: (KairoVoiceOption) -> Unit = {},
+    onRunDeviceCommand: ((String) -> String?)? = null,
     partialTranscript: String
 ) {
     val context = LocalContext.current
@@ -468,7 +469,7 @@ fun VoiceCoreScreen(
                                     shape = RoundedCornerShape(12.dp),
                                     border = BorderStroke(1.dp, OutlineSubtle),
                                     modifier = Modifier.clickable {
-                                        viewModel.sendChatMessage(prompt, null, onSpeakText)
+                                        viewModel.sendChatMessage(prompt, null, onRunDeviceCommand, onSpeakText)
                                     }
                                 ) {
                                     Text(
@@ -693,7 +694,7 @@ fun VoiceCoreScreen(
                             val img = attachedBitmap
                             inputText = ""
                             attachedBitmap = null
-                            viewModel.sendChatMessage(toSend, img, onSpeakText)
+                            viewModel.sendChatMessage(toSend, img, onRunDeviceCommand, onSpeakText)
                         }
                         .testTag("send_chat_button")
                 ) {

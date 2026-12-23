@@ -1,14 +1,26 @@
 package com.example
 
+import android.app.PictureInPictureParams
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,8 +55,10 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -53,12 +67,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -105,7 +126,12 @@ private enum class OmniDestination(
     HUB("Hub", Icons.Rounded.Widgets, Icons.Outlined.Widgets, "nav_hub")
 }
 
+val LocalEnterFloatingPip = compositionLocalOf<() -> Boolean> { { false } }
+
 class MainActivity : ComponentActivity() {
+    private val _inPipMode = MutableStateFlow(false)
+    val inPipMode: StateFlow<Boolean> = _inPipMode.asStateFlow()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -115,20 +141,46 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
+            val pipActive by inPipMode.collectAsStateWithLifecycle()
             OmniTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = VoidObsidian
+                CompositionLocalProvider(
+                    LocalEnterFloatingPip provides { enterFloatingPip() }
                 ) {
-                    OmniAppRoot()
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = VoidObsidian
+                    ) {
+                        OmniAppRoot(isInPipMode = pipActive)
+                    }
                 }
             }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        _inPipMode.value = isInPictureInPictureMode
+    }
+
+    fun enterFloatingPip(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            Toast.makeText(this, "Floating PiP requires Android 8.0+.", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        return runCatching {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(1, 1))
+                .build()
+            enterPictureInPictureMode(params)
+        }.getOrElse {
+            Toast.makeText(this, "Picture-in-Picture is disabled in system settings.", Toast.LENGTH_SHORT).show()
+            false
         }
     }
 }
 
 @Composable
-private fun OmniAppRoot() {
+private fun OmniAppRoot(isInPipMode: Boolean) {
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
 
     DisposableEffect(Unit) {
@@ -146,6 +198,7 @@ private fun OmniAppRoot() {
             isSignedIn = user != null,
             userEmail = user?.email.orEmpty(),
             userDisplayName = user?.displayName.orEmpty(),
+            isInPipMode = isInPipMode,
             onAuthChanged = { currentUser = Firebase.auth.currentUser }
         )
     }
@@ -157,6 +210,7 @@ private fun OmniWorkspace(
     isSignedIn: Boolean,
     userEmail: String,
     userDisplayName: String,
+    isInPipMode: Boolean,
     onAuthChanged: () -> Unit
 ) {
     val context = LocalContext.current
@@ -208,13 +262,30 @@ private fun OmniWorkspace(
         )
     }
 
+    val runDeviceCommandIfMatched: (String) -> String? = remember(context, hubViewModel) {
+        { cmd ->
+            val outcome = HubDeviceHelper.runFastCommand(
+                context = context,
+                rawInput = cmd,
+                onTorchRequest = { enable -> hubViewModel.toggleTorch(context, enable) },
+                onExpenseParsed = { _ -> hubViewModel.parseAndAddExpenses(cmd) }
+            )
+            if (outcome.matched) {
+                hubViewModel.logAction("CHAT_CMD", outcome.title, true)
+                "${outcome.title}: ${outcome.detail}"
+            } else {
+                null
+            }
+        }
+    }
+
     val speechController = remember(context) {
         OmniSpeechController(
             context = context,
             onPartial = { partialTranscript = it },
             onResult = { finalText ->
                 partialTranscript = ""
-                viewModel.sendChatMessage(finalText, null) { reply ->
+                viewModel.sendChatMessage(finalText, null, runDeviceCommandIfMatched) { reply ->
                     neuralTts.speak(reply, viewModel.selectedVoice.value)
                 }
             },
@@ -352,7 +423,13 @@ private fun OmniWorkspace(
                     when (selectedTab) {
                         0 -> VoiceCoreScreen(
                             viewModel = viewModel,
-                            onStartVoiceCapture = { speechController.startListening() },
+                            onStartVoiceCapture = {
+                                val lang = (viewModel.soulState.value as? com.example.data.DataUiState.Success)
+                                    ?.data
+                                    ?.resolvedLanguage()
+                                val speechTag = if (lang == com.example.data.SoulLanguage.ENGLISH) "en-IN" else "hi-IN"
+                                speechController.startListening(speechTag)
+                            },
                             onStopVoiceCapture = { speechController.stop() },
                             onSpeakText = { neuralTts.speak(it, viewModel.selectedVoice.value) },
                             onStopSpeaking = { neuralTts.stop() },
@@ -370,6 +447,7 @@ private fun OmniWorkspace(
                             onVoiceSelected = { voice ->
                                 liveVoiceSession.setVoice(voice)
                             },
+                            onRunDeviceCommand = runDeviceCommandIfMatched,
                             partialTranscript = partialTranscript
                         )
 
@@ -424,7 +502,7 @@ private fun OmniWorkspace(
                             hubViewModel = hubViewModel,
                             onAskCoreChat = { prompt ->
                                 selectedTab = 0
-                                viewModel.sendChatMessage(prompt, null) { reply ->
+                                viewModel.sendChatMessage(prompt, null, runDeviceCommandIfMatched) { reply ->
                                     neuralTts.speak(reply, viewModel.selectedVoice.value)
                                 }
                             },
@@ -437,7 +515,7 @@ private fun OmniWorkspace(
             }
         }
 
-        if (showLiveVoice) {
+        if (showLiveVoice && !isInPipMode) {
             LiveVoiceOverlay(
                 session = liveVoiceSession,
                 onRetry = {
@@ -454,6 +532,53 @@ private fun OmniWorkspace(
                     viewModel.setSelectedVoice(voice)
                 }
             )
+        }
+
+        if (isInPipMode) {
+            val activeVoice by viewModel.selectedVoice.collectAsStateWithLifecycle()
+            val liveState by liveVoiceSession.state.collectAsStateWithLifecycle()
+            val liveLevel by liveVoiceSession.audioLevel.collectAsStateWithLifecycle()
+            val isSpeaking = showLiveVoice && liveState == com.example.voice.LiveVoiceState.SPEAKING
+            val isListening = showLiveVoice && liveState == com.example.voice.LiveVoiceState.LISTENING
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(VoidObsidian),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(92.dp)
+                            .clip(CircleShape)
+                            .border(
+                                2.dp,
+                                Brush.linearGradient(listOf(ElectricCyan, com.example.ui.theme.PlasmaViolet)),
+                                CircleShape
+                            )
+                    ) {
+                        com.example.ui.components.AnimatedTalkingAvatar(
+                            closedResId = activeVoice.avatarClosedResId,
+                            openResId = activeVoice.avatarOpenResId,
+                            isSpeaking = isSpeaking,
+                            isListening = isListening,
+                            audioLevel = if (showLiveVoice) liveLevel else 0f,
+                            contentDescription = "Kairo Floating Avatar",
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (showLiveVoice) liveState.badge else "KAIRO",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ElectricCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
     }
 }

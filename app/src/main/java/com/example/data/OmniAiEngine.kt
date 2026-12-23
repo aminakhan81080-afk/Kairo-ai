@@ -76,7 +76,8 @@ class OmniAiEngine {
     private fun buildSystemPrompt(
         soul: SoulProfile,
         memories: List<MemoryItem>,
-        personaHint: String = ""
+        personaHint: String = "",
+        genderRule: String = ""
     ): String {
         val memoryBlock = if (memories.isEmpty()) {
             "No saved user memories yet."
@@ -88,14 +89,16 @@ class OmniAiEngine {
         }
         val activePersona = personaHint.trim().ifBlank { soul.systemPrompt }
         return """
-            You are ${soul.assistantName}, a hyper-capable multimodal AI companion and autonomous mobile operator.
+            ${genderRule.trim()}
+            You are ${soul.assistantName}, a hyper-capable multimodal AI companion and mobile operator.
             Voice Character / Speaking Style: $activePersona
             Tone: ${soul.resolvedTone().promptHint}
             Language: ${soul.resolvedLanguage().promptHint}
             Additional Soul Notes: ${soul.systemPrompt}
-            Safety Rules: Strictly defensive cybersecurity only. Never generate malware, exploits, jailbreaks, or unauthorized access steps. Focus on protecting the user, automating their own content/workflows ethically, and being astonishingly helpful.
+            Safety Rules: Strictly defensive cybersecurity only. Never generate malware, exploits, jailbreaks, or unauthorized access steps.
             User Long-Term Memory (Remember Vault):
             $memoryBlock
+            ${genderRule.trim()}
         """.trimIndent()
     }
 
@@ -115,8 +118,9 @@ class OmniAiEngine {
     fun composeSystemPrompt(
         soul: SoulProfile,
         memories: List<MemoryItem>,
-        personaHint: String = ""
-    ): String = buildSystemPrompt(soul, memories, personaHint)
+        personaHint: String = "",
+        genderRule: String = ""
+    ): String = buildSystemPrompt(soul, memories, personaHint, genderRule)
 
     suspend fun streamChatReply(
         soul: SoulProfile,
@@ -125,9 +129,10 @@ class OmniAiEngine {
         userPrompt: String,
         image: Bitmap? = null,
         personaHint: String = "",
+        genderRule: String = "",
         onChunk: (String) -> Unit
     ): String {
-        val sys = buildSystemPrompt(soul, memories, personaHint)
+        val sys = buildSystemPrompt(soul, memories, personaHint, genderRule)
         val primary = chatModel(PRIMARY_MODEL, ThinkingLevel.LOW, sys)
         val fallback = chatModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, sys)
 

@@ -426,6 +426,14 @@ fun HubConnectorsAndApisSection(
                                 val next = connectors.map { if (it.id == conn.id) it.copy(connected = checked) else it }
                                 connectors = next
                                 apiStore.saveConnectors(next)
+                                if (checked) {
+                                    val msg = if (conn.isCustom) {
+                                        "${conn.name} enabled — tap icon to ping endpoint."
+                                    } else {
+                                        "${conn.name} pinned — tap icon to launch. Full account read/write needs service OAuth."
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
                             }
                         )
                     }

@@ -11,9 +11,15 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import android.Manifest
+import android.accessibilityservice.AccessibilityService
+import android.content.pm.PackageManager
 import android.provider.AlarmClock
+import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
+import androidx.core.content.ContextCompat
+import com.example.device.KairoAccessibilityService
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -91,7 +97,14 @@ object HubDeviceHelper {
             "maps" -> Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=near+me"))
             "youtube" -> Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com"))
             "playstore" -> Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store"))
-            "whatsapp" -> Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/"))
+            "whatsapp" -> packageLaunchOrUri(context, listOf("com.whatsapp", "com.whatsapp.w4b"), "https://wa.me/")
+            "instagram" -> packageLaunchOrUri(context, listOf("com.instagram.android"), "https://www.instagram.com")
+            "telegram" -> packageLaunchOrUri(context, listOf("org.telegram.messenger"), "https://t.me/")
+            "spotify" -> packageLaunchOrUri(context, listOf("com.spotify.music"), "https://open.spotify.com")
+            "gmail" -> packageLaunchOrUri(context, listOf("com.google.android.gm"), "mailto:")
+            "chrome" -> packageLaunchOrUri(context, listOf("com.android.chrome"), "https://www.google.com")
+            "messages" -> packageLaunchOrUri(context, listOf("com.google.android.apps.messaging"), "smsto:")
+            "settings" -> Intent(Settings.ACTION_SETTINGS)
             "calculator" -> Intent(Intent.ACTION_MAIN).apply {
                 addCategory(Intent.CATEGORY_APP_CALCULATOR)
             }
@@ -153,15 +166,89 @@ object HubDeviceHelper {
             return FastPathOutcome(true, "Unit Converter", it)
         }
 
+        // 3.5 Accessibility global navigation shortcuts (if Kairo Assistant Helper is ON)
+        val a11yAction = when {
+            Regex("\\b(go home|home screen|ghar jao)\\b").containsMatchIn(lower) -> "Home" to AccessibilityService.GLOBAL_ACTION_HOME
+            Regex("\\b(go back|peeche jao)\\b").containsMatchIn(lower) -> "Back" to AccessibilityService.GLOBAL_ACTION_BACK
+            Regex("\\b(recents|recent apps|multitask)\\b").containsMatchIn(lower) -> "Recents" to AccessibilityService.GLOBAL_ACTION_RECENTS
+            Regex("\\b(open notifications|notification shade|notifications panel)\\b").containsMatchIn(lower) -> "Notifications" to AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS
+            Regex("\\b(quick settings)\\b").containsMatchIn(lower) -> "Quick Settings" to AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS
+            else -> null
+        }
+        if (a11yAction != null) {
+            val ok = KairoAccessibilityService.performSafeAction(a11yAction.second)
+            return if (ok) {
+                FastPathOutcome(true, "${a11yAction.first} Triggered", "Executed via Kairo Assistant Helper")
+            } else {
+                FastPathOutcome(false, "Accessibility Helper OFF", "Enable 'Kairo Assistant Helper' in Settings → Accessibility (Hub → Control).")
+            }
+        }
+
+        // 3.6 WhatsApp message to contact by name or phone number (English & Hinglish)
+        parseWhatsAppCommand(text)?.let { (target, message) ->
+            return launchWhatsAppMessage(context, target, message)
+        }
+
+        // 3.7 Call / Dial contact by name or phone number
+        parseCallCommand(text)?.let { target ->
+            return launchDialContact(context, target)
+        }
+
+        // 3.8 SMS draft to contact by name or phone number
+        parseSmsCommand(text)?.let { (target, message) ->
+            return launchSmsDraft(context, target, message)
+        }
+
         // 4. YouTube search intent
-        if (lower.startsWith("youtube ") || lower.contains("yt search")) {
-            val query = text.replace(Regex("(?i)^(youtube|yt\\s+search|search\\s+youtube)\\s*"), "").trim()
+        if (lower.startsWith("youtube ") || lower.contains("yt search") || lower.contains("youtube pe")) {
+            val query = text
+                .replace(Regex("(?i)^(open\\s+)?youtube\\s*(pe|par|search)?\\s*"), "")
+                .replace(Regex("(?i)\\b(chalao|lagao|search karo|play karo|dhundo)\\b"), "")
+                .trim()
             if (query.isNotBlank()) {
                 val uri = Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(query)}")
                 runCatching {
                     context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
                 return FastPathOutcome(true, "YouTube Search", "Opening results for \"$query\"")
+            }
+        }
+
+        // 4.5 Spotify music search
+        if (lower.startsWith("spotify ") || lower.contains("on spotify") || lower.contains("spotify pe")) {
+            val query = text
+                .replace(Regex("(?i)^(play|open|search)?\\s*spotify\\s*(pe|par)?\\s*"), "")
+                .replace(Regex("(?i)\\b(on spotify|chalao|lagao|bajaao|play karo)\\b"), "")
+                .trim()
+            if (query.isNotBlank()) {
+                val uri = Uri.parse("spotify:search:${Uri.encode(query)}")
+                val ok = runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }.isSuccess
+                if (!ok) {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com/search/${Uri.encode(query)}"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
+                return FastPathOutcome(true, "Spotify Search", "Searching \"$query\" on Spotify")
+            }
+        }
+
+        // 4.6 Maps navigation / search
+        if (lower.startsWith("maps ") || lower.startsWith("navigate to ") || lower.contains("rasta dikhao")) {
+            val place = text
+                .replace(Regex("(?i)^(maps|navigate to|route to)\\s*"), "")
+                .replace(Regex("(?i)\\b(ka rasta dikhao|rasta dikhao|maps pe)\\b"), "")
+                .trim()
+            if (place.isNotBlank()) {
+                val uri = Uri.parse("geo:0,0?q=${Uri.encode(place)}")
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+                return FastPathOutcome(true, "Maps Search", "Opening route to \"$place\"")
             }
         }
 
@@ -195,10 +282,17 @@ object HubDeviceHelper {
             "bluetooth" to ("bluetooth" to "Bluetooth Settings"),
             "display" to ("display" to "Display Settings"),
             "sound" to ("sound" to "Sound Settings"),
+            "settings" to ("settings" to "Settings"),
             "camera" to ("camera" to "Camera"),
             "maps" to ("maps" to "Maps"),
             "youtube" to ("youtube" to "YouTube"),
             "whatsapp" to ("whatsapp" to "WhatsApp"),
+            "instagram" to ("instagram" to "Instagram"),
+            "telegram" to ("telegram" to "Telegram"),
+            "spotify" to ("spotify" to "Spotify"),
+            "gmail" to ("gmail" to "Gmail"),
+            "chrome" to ("chrome" to "Chrome"),
+            "messages" to ("messages" to "Messages"),
             "dialer" to ("dialer" to "Dialer"),
             "calculator" to ("calculator" to "Calculator"),
             "calendar" to ("calendar" to "Calendar"),
@@ -301,6 +395,150 @@ object HubDeviceHelper {
         "celsius" -> "c"
         "fahrenheit" -> "f"
         else -> raw.lowercase(Locale.ROOT)
+    }
+
+    private fun packageLaunchOrUri(context: Context, packages: List<String>, fallbackUrl: String): Intent {
+        for (pkg in packages) {
+            val launch = context.packageManager.getLaunchIntentForPackage(pkg)
+            if (launch != null) return launch
+        }
+        return Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl))
+    }
+
+    private fun parseWhatsAppCommand(raw: String): Pair<String, String>? {
+        val patterns = listOf(
+            Regex("(?i)^whatsapp\\s+(?:pe|par|to)?\\s*([a-zA-Z0-9+._\\-]{2,20})\\s+(?:ko\\s+)?(?:message\\s+karo|msg\\s+karo|bhejo|send)?\\s*(.+)$"),
+            Regex("(?i)^(?:message|msg|send\\s+message\\s+to|text)\\s+([a-zA-Z0-9+._\\-]{2,20})\\s+(?:on\\s+whatsapp|whatsapp\\s+pe)\\s*[:,]?\\s*(.+)$"),
+            Regex("(?i)^([a-zA-Z0-9+._\\-]{2,20})\\s+ko\\s+whatsapp\\s+(?:pe|par)?\\s*(?:message\\s+karo|msg\\s+karo|karo|bhejo)?\\s*[:,]?\\s*(.+)$")
+        )
+        for (rx in patterns) {
+            val m = rx.find(raw.trim())
+            if (m != null) {
+                val target = m.groupValues[1].trim()
+                val msg = m.groupValues[2].replace(Regex("(?i)\\b(bhejo|bhej do|send karo|karo)$"), "").trim()
+                if (target.isNotBlank() && msg.isNotBlank() && target.lowercase() !in setOf("open", "kholo", "start")) {
+                    return target to msg
+                }
+            }
+        }
+        return null
+    }
+
+    private fun parseCallCommand(raw: String): String? {
+        val patterns = listOf(
+            Regex("(?i)^(?:call|dial|phone\\s+laga(?:o)?)\\s+([a-zA-Z0-9+\\s]{2,24})$"),
+            Regex("(?i)^([a-zA-Z0-9+]{2,20})\\s+ko\\s+(?:call|phone)\\s*(?:karo|lagao|laga do)?$")
+        )
+        for (rx in patterns) {
+            val m = rx.find(raw.trim())
+            if (m != null) {
+                val target = m.groupValues[1].trim()
+                if (target.isNotBlank()) return target
+            }
+        }
+        return null
+    }
+
+    private fun parseSmsCommand(raw: String): Pair<String, String>? {
+        val m = Regex("(?i)^(?:sms|text)\\s+([a-zA-Z0-9+._\\-]{2,20})\\s+(.+)$").find(raw.trim()) ?: return null
+        val target = m.groupValues[1].trim()
+        val body = m.groupValues[2].trim()
+        return if (target.isNotBlank() && body.isNotBlank()) target to body else null
+    }
+
+    private fun launchWhatsAppMessage(context: Context, target: String, message: String): FastPathOutcome {
+        val digitsOnly = target.filter { it.isDigit() }
+        val resolvedPhone = when {
+            digitsOnly.length >= 10 -> normalizePhoneForWa(target)
+            else -> lookupContactPhone(context, target)?.let { normalizePhoneForWa(it) }
+        }
+        if (!resolvedPhone.isNullOrBlank()) {
+            val url = "https://api.whatsapp.com/send?phone=$resolvedPhone&text=${Uri.encode(message)}"
+            val ok = runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            }.isSuccess
+            return if (ok) {
+                FastPathOutcome(true, "WhatsApp Ready → $target", "Draft opened: \"$message\" (tap Send)")
+            } else {
+                FastPathOutcome(false, "WhatsApp unavailable", "WhatsApp app not found on this device.")
+            }
+        }
+        // Fallback: open WhatsApp chat picker with pre-filled message!
+        val hasContacts = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+        val fallbackIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, message)
+            setPackage("com.whatsapp")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val sent = runCatching { context.startActivity(fallbackIntent) }.isSuccess
+        val hint = if (!hasContacts) {
+            "Opened WhatsApp with message! Grant Contacts permission in Hub → Control to match '$target' directly."
+        } else {
+            "Contact '$target' not found — opened WhatsApp picker with \"$message\"."
+        }
+        return FastPathOutcome(sent, "WhatsApp Draft", hint)
+    }
+
+    private fun launchDialContact(context: Context, target: String): FastPathOutcome {
+        val digits = target.filter { it.isDigit() || it == '+' }
+        val phone = if (digits.length >= 7) digits else lookupContactPhone(context, target)
+        val uri = if (!phone.isNullOrBlank()) Uri.parse("tel:$phone") else Uri.parse("tel:")
+        val ok = runCatching {
+            context.startActivity(Intent(Intent.ACTION_DIAL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+        val detail = when {
+            !phone.isNullOrBlank() -> "Dialer opened for $target ($phone)"
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED ->
+                "Opened dialer — grant Contacts permission in Hub → Control to dial '$target' by name."
+            else -> "Opened dialer — contact '$target' not found."
+        }
+        return FastPathOutcome(ok, "Call $target", detail)
+    }
+
+    private fun launchSmsDraft(context: Context, target: String, body: String): FastPathOutcome {
+        val digits = target.filter { it.isDigit() || it == '+' }
+        val phone = if (digits.length >= 7) digits else lookupContactPhone(context, target).orEmpty()
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$phone")).apply {
+            putExtra("sms_body", body)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val ok = runCatching { context.startActivity(intent) }.isSuccess
+        return FastPathOutcome(ok, "SMS Draft → $target", if (ok) "Opened Messages with \"$body\"" else "Messages app unavailable.")
+    }
+
+    private fun lookupContactPhone(context: Context, queryName: String): String? {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return null
+        }
+        return runCatching {
+            val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+            val projection = arrayOf(
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                ContactsContract.CommonDataKinds.Phone.NUMBER
+            )
+            context.contentResolver.query(
+                uri,
+                projection,
+                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
+                arrayOf("%$queryName%"),
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(1) else null
+            }
+        }.getOrNull()
+    }
+
+    private fun normalizePhoneForWa(raw: String): String {
+        val digits = raw.filter { it.isDigit() }
+        return when {
+            digits.length == 10 -> "91$digits"
+            digits.startsWith("0") && digits.length == 11 -> "91${digits.drop(1)}"
+            else -> digits
+        }
     }
 
     private fun formatNum(value: Double): String =

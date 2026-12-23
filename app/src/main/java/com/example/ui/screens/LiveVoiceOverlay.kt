@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.ClosedCaptionOff
 import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -82,6 +83,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.LocalEnterFloatingPip
 import com.example.R
 import com.example.device.SafeIntents
 import com.example.ui.components.GlassCard
@@ -111,6 +113,7 @@ fun LiveVoiceOverlay(
     onVoiceSelected: (com.example.voice.KairoVoiceOption) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val enterFloatingPip = LocalEnterFloatingPip.current
     val state by session.state.collectAsStateWithLifecycle()
     val selectedVoice by session.selectedVoice.collectAsStateWithLifecycle()
     val statusBadge by session.statusBadge.collectAsStateWithLifecycle()
@@ -119,6 +122,8 @@ fun LiveVoiceOverlay(
     val errorMsg by session.errorMessage.collectAsStateWithLifecycle()
     val audioLevel by session.audioLevel.collectAsStateWithLifecycle()
     val muted by session.muted.collectAsStateWithLifecycle()
+    val isHeadsetMode by session.isHeadsetMode.collectAsStateWithLifecycle()
+    val echoGuardActive by session.echoGuardActive.collectAsStateWithLifecycle()
 
     var showCaptions by remember { mutableStateOf(true) }
     var elapsedSec by remember { mutableIntStateOf(0) }
@@ -218,7 +223,22 @@ fun LiveVoiceOverlay(
                         color = TextSecondary
                     )
                 }
-                StatusBadge(text = state.badge, color = accent)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    IconButton(
+                        onClick = { enterFloatingPip() },
+                        modifier = Modifier.testTag("live_pip_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PictureInPictureAlt,
+                            contentDescription = "Float Kairo in mini window",
+                            tint = ElectricCyan
+                        )
+                    }
+                    StatusBadge(text = state.badge, color = accent)
+                }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -298,7 +318,11 @@ fun LiveVoiceOverlay(
                         .scale(if (state == LiveVoiceState.CONNECTING) breathe else liveScale)
                         .clip(CircleShape)
                         .border(2.5.dp, Brush.linearGradient(listOf(accent, PlasmaViolet)), CircleShape)
-                        .background(VoidObsidian),
+                        .background(VoidObsidian)
+                        .clickable(enabled = state == LiveVoiceState.SPEAKING) {
+                            session.forceInterruptAndListen()
+                        }
+                        .testTag("live_avatar_interrupt"),
                     contentAlignment = Alignment.Center
                 ) {
                     com.example.ui.components.AnimatedTalkingAvatar(
@@ -325,11 +349,47 @@ fun LiveVoiceOverlay(
 
             Spacer(modifier = Modifier.height(10.dp))
 
+            // Audio Routing & Echo Guard Badge
+            Surface(
+                color = SurfaceElevated,
+                shape = CircleShape,
+                border = BorderStroke(
+                    1.dp,
+                    when {
+                        isHeadsetMode -> SignalEmerald.copy(alpha = 0.55f)
+                        echoGuardActive -> ElectricCyan.copy(alpha = 0.65f)
+                        else -> OutlineSubtle
+                    }
+                )
+            ) {
+                Text(
+                    text = when {
+                        isHeadsetMode -> "Full-Duplex • Headset Connected"
+                        echoGuardActive -> "Echo Guard ON • Speaker Protected"
+                        else -> "Speaker Echo Guard • Ready"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = when {
+                        isHeadsetMode -> SignalEmerald
+                        echoGuardActive -> ElectricCyan
+                        else -> TextSecondary
+                    },
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
             Text(
                 text = when (state) {
-                    LiveVoiceState.CONNECTING -> "Opening full-duplex Gemini Live channel..."
-                    LiveVoiceState.LISTENING -> "Speak naturally — interrupt Kairo anytime."
-                    LiveVoiceState.SPEAKING -> "Kairo is speaking (speak to interrupt)."
+                    LiveVoiceState.CONNECTING -> "Opening clean Gemini Live channel..."
+                    LiveVoiceState.LISTENING -> "Speak naturally in Hindi, Hinglish, or English."
+                    LiveVoiceState.SPEAKING -> if (isHeadsetMode) {
+                        "Kairo is speaking (speak anytime to interrupt)."
+                    } else {
+                        "Kairo is speaking (tap avatar to interrupt)."
+                    }
                     LiveVoiceState.RUNNING_TOOL -> "Executing your live action..."
                     LiveVoiceState.MUTED -> "Microphone muted — tap Mic to resume."
                     LiveVoiceState.ERROR -> errorMsg ?: "Could not connect to Live Voice."
