@@ -86,48 +86,56 @@ fun OmniOrbStage(
         label = "avatar_accent"
     )
 
-    val transition = rememberInfiniteTransition(label = "orb_anim")
-    val spin by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = when (avatarState) {
-                    AvatarState.THINKING, AvatarState.ALERT -> 2400
-                    AvatarState.LISTENING, AvatarState.SPEAKING -> 4200
-                    else -> 11000
-                },
-                easing = LinearEasing
-            )
-        ),
-        label = "orb_spin"
-    )
-    val pulse by transition.animateFloat(
-        initialValue = 0.97f,
-        targetValue = when (avatarState) {
-            AvatarState.SPEAKING, AvatarState.LISTENING, AvatarState.ALERT -> 1.05f
-            else -> 1.015f
-        },
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = when (avatarState) {
-                    AvatarState.ALERT -> 480
-                    AvatarState.SPEAKING -> 620
-                    AvatarState.LISTENING -> 900
-                    else -> 2400
-                },
-                easing = FastOutSlowInEasing
+    val isAnimating = avatarState != AvatarState.IDLE
+    val spin: Float
+    val pulse: Float
+    val wavePhase: Float
+    if (isAnimating) {
+        val transition = rememberInfiniteTransition(label = "orb_anim")
+        val s by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = when (avatarState) {
+                        AvatarState.THINKING, AvatarState.ALERT -> 2600
+                        else -> 4800
+                    },
+                    easing = LinearEasing
+                )
             ),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "orb_pulse"
-    )
-    val wavePhase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(880, easing = LinearEasing)),
-        label = "wave_phase"
-    )
+            label = "orb_spin"
+        )
+        val p by transition.animateFloat(
+            initialValue = 0.98f,
+            targetValue = 1.045f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = when (avatarState) {
+                        AvatarState.ALERT -> 520
+                        AvatarState.SPEAKING -> 680
+                        else -> 980
+                    },
+                    easing = FastOutSlowInEasing
+                ),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "orb_pulse"
+        )
+        val w by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(tween(960, easing = LinearEasing)),
+            label = "wave_phase"
+        )
+        spin = s
+        pulse = p
+        wavePhase = w
+    } else {
+        spin = 28f
+        pulse = 1f
+        wavePhase = 0f
+    }
     val speakingBoost = if (avatarState == AvatarState.SPEAKING || avatarState == AvatarState.LISTENING) {
         1f + (audioLevel.coerceIn(0f, 1f) * 0.08f)
     } else 1f

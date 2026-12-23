@@ -132,6 +132,8 @@ fun VoiceCoreScreen(
     val chatError by viewModel.chatError.collectAsStateWithLifecycle()
     val soulUi by viewModel.soulState.collectAsStateWithLifecycle()
     val soul = (soulUi as? DataUiState.Success)?.data ?: SoulProfile()
+    val autoTaskRunning by com.example.hub.KairoAutonomousTaskRunner.isRunning.collectAsStateWithLifecycle()
+    val autoTaskStatus by com.example.hub.KairoAutonomousTaskRunner.statusText.collectAsStateWithLifecycle()
 
     var inputText by remember { mutableStateOf("") }
     var attachedBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -304,6 +306,51 @@ fun VoiceCoreScreen(
                             imageVector = Icons.Rounded.DeleteSweep,
                             contentDescription = "Clear chat",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = autoTaskRunning) {
+            Surface(
+                color = PlasmaViolet.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, PlasmaViolet.copy(alpha = 0.65f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag("automation_running_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = ElectricCyan
+                    )
+                    Text(
+                        text = autoTaskStatus.ifBlank { "Running phone automation..." },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { com.example.hub.KairoAutonomousTaskRunner.cancelActiveTask() },
+                        modifier = Modifier.testTag("automation_stop_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Stop,
+                            contentDescription = "Stop active automation task",
+                            tint = AlertCoral,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }

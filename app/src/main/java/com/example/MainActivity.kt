@@ -254,11 +254,12 @@ private fun OmniWorkspace(
         }
     }
 
-    val neuralTts = remember(context) {
+    val neuralTts = remember(context, apiStore) {
         GeminiNeuralTtsEngine(
             context = context,
             onSpeakingChanged = { speaking -> viewModel.setSpeaking(speaking) },
-            onAudioLevelChanged = { level -> viewModel.setAudioLevel(level) }
+            onAudioLevelChanged = { level -> viewModel.setAudioLevel(level) },
+            apiStore = apiStore
         )
     }
 
@@ -302,19 +303,27 @@ private fun OmniWorkspace(
         SirenAlertController(context)
     }
 
-    val universalTaskRunner: suspend (String) -> String? = remember(context, hubViewModel, viewModel) {
+    val universalTaskRunner: suspend (String) -> String? = remember(context, hubViewModel, viewModel, apiStore) {
         { userCmd ->
-            val plannerPrompt = com.example.hub.KairoUniversalTaskEngine.buildPlannerPrompt(context)
-            val rawPlan = viewModel.planActionJson(plannerPrompt, userCmd)
-            val result = com.example.hub.KairoUniversalTaskEngine.executeRawPlanJson(
+            val result = com.example.hub.KairoAutonomousTaskRunner.runTask(
                 context = context,
-                rawResponse = rawPlan,
-                onTorchRequest = { enable -> hubViewModel.toggleTorch(context, enable) },
-                onExpenseParsed = { _ -> hubViewModel.parseAndAddExpenses(userCmd) }
+                goal = userCmd,
+                apiStore = apiStore,
+                localFastExec = { stepGoal ->
+                    HubDeviceHelper.runFastCommand(
+                        context = context,
+                        rawInput = stepGoal,
+                        onTorchRequest = { enable -> hubViewModel.toggleTorch(context, enable) },
+                        onExpenseParsed = { _ -> hubViewModel.parseAndAddExpenses(stepGoal) }
+                    )
+                },
+                aiJsonPlanner = { sysPrompt, userPrompt ->
+                    viewModel.planActionJson(sysPrompt, userPrompt)
+                }
             )
             if (!result.isNullOrBlank()) {
-                hubViewModel.logAction("TASK_AGENT", result.take(36), true)
-                Toast.makeText(context, result.substringBefore(':'), Toast.LENGTH_SHORT).show()
+                hubViewModel.logAction("AUTO_TASK", result.take(36), !result.startsWith("Safety Confirm") && !result.startsWith("Task Cancelled"))
+                Toast.makeText(context, result.substringBefore(':').take(40), Toast.LENGTH_SHORT).show()
             }
             result
         }
@@ -324,24 +333,29 @@ private fun OmniWorkspace(
         viewModel.universalTaskPlanner = universalTaskRunner
     }
 
-    val liveVoiceSession = remember(context) {
-        KairoLiveVoiceSession(context).apply {
+    val liveVoiceSession = remember(context, apiStore) {
+        KairoLiveVoiceSession(context = context, apiStore = apiStore).apply {
             onTurnCompleted = { uText, aText ->
                 viewModel.appendLiveVoiceTurn(uText, aText)
                 hubViewModel.logAction("LIVE", "Voice turn logged", true)
             }
             onExecuteDeviceCommand = { cmd ->
-                val outcome = HubDeviceHelper.runFastCommand(
-                    context = context,
-                    rawInput = cmd,
-                    onTorchRequest = { enable -> hubViewModel.toggleTorch(context, enable) },
-                    onExpenseParsed = { _ -> hubViewModel.parseAndAddExpenses(cmd) }
-                )
-                if (outcome.matched || outcome.title != "No local match") {
-                    hubViewModel.logAction("LIVE_CMD", outcome.title, outcome.matched)
-                    "${outcome.title}: ${outcome.detail}"
+                val isMultiApp = com.example.hub.MultiAppTaskSplitter.splitIntoIndependentSubTasks(cmd).size > 1
+                if (isMultiApp) {
+                    universalTaskRunner(cmd) ?: "Could not execute multi-app task: $cmd"
                 } else {
-                    universalTaskRunner(cmd) ?: "${outcome.title}: ${outcome.detail}"
+                    val outcome = HubDeviceHelper.runFastCommand(
+                        context = context,
+                        rawInput = cmd,
+                        onTorchRequest = { enable -> hubViewModel.toggleTorch(context, enable) },
+                        onExpenseParsed = { _ -> hubViewModel.parseAndAddExpenses(cmd) }
+                    )
+                    if (outcome.matched || outcome.title != "No local match") {
+                        hubViewModel.logAction("LIVE_CMD", outcome.title, outcome.matched)
+                        "${outcome.title}: ${outcome.detail}"
+                    } else {
+                        universalTaskRunner(cmd) ?: "${outcome.title}: ${outcome.detail}"
+                    }
                 }
             }
             onRememberFact = { title, detail ->

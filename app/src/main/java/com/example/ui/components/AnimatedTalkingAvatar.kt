@@ -48,29 +48,37 @@ fun AnimatedTalkingAvatar(
     contentDescription: String,
     modifier: Modifier = Modifier
 ) {
-    val infinite = rememberInfiniteTransition(label = "avatar_life")
+    val isActive = isSpeaking || isListening
+    val breathPhase: Float
+    val swayAngle: Float
+    if (isActive) {
+        val infinite = rememberInfiniteTransition(label = "avatar_life")
+        val bp by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = (Math.PI * 2).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 3600, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "breath_phase"
+        )
+        val sa by infinite.animateFloat(
+            initialValue = -1.1f,
+            targetValue = 1.1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 4800, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "sway_angle"
+        )
+        breathPhase = bp
+        swayAngle = sa
+    } else {
+        breathPhase = 0f
+        swayAngle = 0f
+    }
 
-    val breathPhase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (Math.PI * 2).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "breath_phase"
-    )
-
-    val swayAngle by infinite.animateFloat(
-        initialValue = -1.1f,
-        targetValue = 1.1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 4800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "sway_angle"
-    )
-
-    // Real-time syllable lip-sync oscillator driven by voice energy
+    // Real-time syllable lip-sync oscillator driven by voice energy (throttled to ~12Hz for low heat)
     var mouthTarget by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(isSpeaking, audioLevel) {
         if (!isSpeaking) {
@@ -86,12 +94,11 @@ fun AnimatedTalkingAvatar(
             val effectiveEnergy = if (baseLevel > 0.08f) {
                 (0.28f + baseLevel * 0.95f) * syllable * wordGate
             } else {
-                // Keep subtle lips moving during short syllable gaps while actively speaking
                 0.55f * syllable * wordGate
             }
             mouthTarget = effectiveEnergy.coerceIn(0f, 1f)
-            delay(65L)
-            t += 0.065
+            delay(85L)
+            t += 0.085
         }
     }
 

@@ -99,6 +99,7 @@ import com.example.ui.theme.SurfaceSlate
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VoidObsidian
+import com.example.hub.VoiceEngineMode
 import com.example.voice.KAIRO_LIVE_VOICES
 import com.example.voice.KairoLiveVoiceSession
 import com.example.voice.LiveVoiceState
@@ -116,6 +117,7 @@ fun LiveVoiceOverlay(
     val enterFloatingPip = LocalEnterFloatingPip.current
     val state by session.state.collectAsStateWithLifecycle()
     val selectedVoice by session.selectedVoice.collectAsStateWithLifecycle()
+    val voiceEngineMode by session.voiceEngineMode.collectAsStateWithLifecycle()
     val statusBadge by session.statusBadge.collectAsStateWithLifecycle()
     val userTranscript by session.userTranscript.collectAsStateWithLifecycle()
     val aiTranscript by session.aiTranscript.collectAsStateWithLifecycle()
@@ -168,19 +170,32 @@ fun LiveVoiceOverlay(
         label = "orb_level_scale"
     )
 
-    val transition = rememberInfiniteTransition(label = "live_ring")
-    val spin by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(4200, easing = LinearEasing)),
-        label = "ring_spin"
-    )
-    val breathe by transition.animateFloat(
-        initialValue = 0.96f,
-        targetValue = 1.04f,
-        animationSpec = infiniteRepeatable(tween(1100, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "ring_breathe"
-    )
+    val isRingActive = state == LiveVoiceState.CONNECTING ||
+        state == LiveVoiceState.LISTENING ||
+        state == LiveVoiceState.SPEAKING ||
+        state == LiveVoiceState.RUNNING_TOOL
+    val spin: Float
+    val breathe: Float
+    if (isRingActive) {
+        val transition = rememberInfiniteTransition(label = "live_ring")
+        val animSpin by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(4200, easing = LinearEasing)),
+            label = "ring_spin"
+        )
+        val animBreathe by transition.animateFloat(
+            initialValue = 0.96f,
+            targetValue = 1.04f,
+            animationSpec = infiniteRepeatable(tween(1100, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "ring_breathe"
+        )
+        spin = animSpin
+        breathe = animBreathe
+    } else {
+        spin = 0f
+        breathe = 1f
+    }
 
     val timerText = remember(elapsedSec) {
         String.format(Locale.US, "%02d:%02d", elapsedSec / 60, elapsedSec % 60)
@@ -269,6 +284,63 @@ fun LiveVoiceOverlay(
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                         )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Voice Engine Toggle (independent of whichever text-chat API key is active)
+            Surface(
+                color = SurfaceSlate,
+                shape = CircleShape,
+                border = BorderStroke(1.dp, OutlineSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    VoiceEngineMode.entries.forEach { mode ->
+                        val active = voiceEngineMode == mode
+                        val tag = if (mode == VoiceEngineMode.GEMINI) "live_engine_gemini" else "live_engine_universal"
+                        Surface(
+                            onClick = { session.setVoiceEngineMode(mode) },
+                            color = if (active) {
+                                if (mode == VoiceEngineMode.GEMINI) CyanContainer else PlasmaViolet.copy(alpha = 0.25f)
+                            } else {
+                                Color.Transparent
+                            },
+                            shape = CircleShape,
+                            border = if (active) {
+                                BorderStroke(
+                                    1.dp,
+                                    if (mode == VoiceEngineMode.GEMINI) ElectricCyan else PlasmaViolet
+                                )
+                            } else null,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag(tag)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (active) {
+                                        if (mode == VoiceEngineMode.GEMINI) ElectricCyan else Color(0xFFD8B4FE)
+                                    } else {
+                                        TextSecondary
+                                    },
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -383,7 +455,11 @@ fun LiveVoiceOverlay(
 
             Text(
                 text = when (state) {
-                    LiveVoiceState.CONNECTING -> "Opening clean Gemini Live channel..."
+                    LiveVoiceState.CONNECTING -> if (voiceEngineMode == VoiceEngineMode.UNIVERSAL_AI) {
+                        "Opening Universal AI Live channel..."
+                    } else {
+                        "Opening clean Gemini Live channel..."
+                    }
                     LiveVoiceState.LISTENING -> "Speak naturally in Hindi, Hinglish, or English."
                     LiveVoiceState.SPEAKING -> if (isHeadsetMode) {
                         "Kairo is speaking (speak anytime to interrupt)."

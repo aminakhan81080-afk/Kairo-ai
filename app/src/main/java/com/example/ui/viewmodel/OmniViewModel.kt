@@ -239,8 +239,10 @@ class OmniViewModel(
             triggerEmergencyAlertDraft(onSpeak = onSpeakReply)
         }
 
-        // Fast-path: Execute real phone/app commands directly from Core chat too!
-        val localOutcomeNote = if (image == null && onRunDeviceCommand != null) {
+        // Route compound multi-app commands straight to KairoAutonomousTaskRunner; otherwise try instant fast-path first
+        val isMultiTask = image == null &&
+            com.example.hub.MultiAppTaskSplitter.splitIntoIndependentSubTasks(trimmed).size > 1
+        val localOutcomeNote = if (image == null && !isMultiTask && onRunDeviceCommand != null) {
             onRunDeviceCommand(trimmed)
         } else null
 
@@ -271,8 +273,17 @@ class OmniViewModel(
                 if (activeProvider != null) {
                     _activeProviderName.value = activeProvider.name
                 }
-                val promptForModel = if (!localOutcomeNote.isNullOrBlank()) {
-                    "User asked: \"$trimmed\".\nReal Android device result: $localOutcomeNote.\nRespond naturally in 1-2 short sentences matching your exact persona & gender grammar. Report ONLY this real result honestly (never pretend an action worked if the result says OFF/unavailable/not found)."
+                val finalOutcomeNote = localOutcomeNote ?: if (
+                    image == null &&
+                    universalTaskPlanner != null &&
+                    (isMultiTask || com.example.hub.KairoUniversalTaskEngine.looksActionOriented(trimmed))
+                ) {
+                    runCatching { universalTaskPlanner?.invoke(trimmed) }.getOrNull()
+                } else {
+                    null
+                }
+                val promptForModel = if (!finalOutcomeNote.isNullOrBlank()) {
+                    "User asked: \"$trimmed\".\nReal Android device result: $finalOutcomeNote.\nRespond naturally in 1-2 short sentences matching your exact persona & gender grammar. Report ONLY this real result honestly (never pretend an action worked if the result says OFF/unavailable/not found/stopped)."
                 } else trimmed
                 val reply = if (activeProvider != null && !activeProvider.isBuiltinGemini && image == null) {
                     val sysPrompt = aiEngine.composeSystemPrompt(soul, memories, persona.personaPrompt, persona.genderGrammarRule)

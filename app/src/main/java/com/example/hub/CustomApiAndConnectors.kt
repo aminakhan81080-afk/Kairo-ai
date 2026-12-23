@@ -12,6 +12,11 @@ import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
+enum class VoiceEngineMode(val label: String) {
+    GEMINI("Gemini Voice"),
+    UNIVERSAL_AI("Universal AI")
+}
+
 data class ApiProviderConfig(
     val id: String,
     val name: String,
@@ -55,6 +60,18 @@ class CustomApiStore(context: Context) {
     fun saveSelectedVoiceId(id: String) {
         prefs.edit().putString(KEY_VOICE_ID, id).apply()
     }
+
+    fun loadVoiceEngineMode(): VoiceEngineMode {
+        val raw = prefs.getString(KEY_VOICE_ENGINE, VoiceEngineMode.GEMINI.name)
+        return VoiceEngineMode.entries.firstOrNull { it.name == raw } ?: VoiceEngineMode.GEMINI
+    }
+
+    fun saveVoiceEngineMode(mode: VoiceEngineMode) {
+        prefs.edit().putString(KEY_VOICE_ENGINE, mode.name).apply()
+    }
+
+    fun universalBridgeConfig(): ApiProviderConfig? =
+        loadProviders().firstOrNull { it.isUniversalBridge && it.baseUrl.isNotBlank() }
 
     fun loadProviders(): List<ApiProviderConfig> {
         val defaults = defaultProviders()
@@ -234,6 +251,7 @@ class CustomApiStore(context: Context) {
         private const val KEY_PROVIDERS = "providers_json"
         private const val KEY_CONNECTORS = "connectors_json"
         private const val KEY_VOICE_ID = "selected_voice_id"
+        private const val KEY_VOICE_ENGINE = "voice_engine_mode"
         private const val KEY_ENDPOINT_CACHE = "endpoint_cache_json"
     }
 }
@@ -278,8 +296,8 @@ object CustomApiClient {
         }
         if (config.isUniversalBridge) {
             listOf(
-                "$base/api/chat",
                 "$base/api/v1/chat/completions",
+                "$base/api/chat",
                 "$base/v1/chat/completions",
                 "$base/api/generate",
                 "$base/api/ai/chat",
@@ -443,14 +461,164 @@ object CustomApiClient {
         store: CustomApiStore? = null
     ): Result<String> = sendChatInternal(config, systemPrompt, userPrompt, store).map { it.second }
 
+    private fun normalizeBridgeBase(rawUrl: String): String {
+        var clean = rawUrl.trim().trimEnd('/')
+        if (clean.endsWith("/api/v1", ignoreCase = true)) {
+            clean = clean.removeSuffix("/api/v1").removeSuffix("/API/V1").trimEnd('/')
+        }
+        return clean
+    }
+
     suspend fun testConnection(
         config: ApiProviderConfig,
         store: CustomApiStore? = null
     ): Result<String> {
         if (config.isBuiltinGemini) return Result.success("Built-in Gemini ready (no API key needed)")
+        if (config.isUniversalBridge) {
+            val modelsCheck = withContext(Dispatchers.IO) {
+                runCatching {
+                    val base = normalizeBridgeBase(config.baseUrl)
+                    require(base.startsWith("https://")) { "Base URL must start with https://" }
+                    val key = config.apiKey.trim()
+                    val t0 = System.currentTimeMillis()
+                    val rb = Request.Builder().url("$base/api/v1/models").get()
+                    if (key.isNotBlank()) rb.header("Authorization", "Bearer $key")
+                    http.newCall(rb.build()).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        val latency = System.currentTimeMillis() - t0
+                        if (resp.isSuccessful && !isHtmlPayload(body)) {
+                            val count = runCatching {
+                                val obj = JSONObject(body)
+                                obj.optJSONArray("data")?.length()
+                                    ?: obj.optJSONArray("models")?.length() ?: 1
+                            }.getOrDefault(1)
+                            workingEndpoints[base.lowercase()] = "$base/api/v1/chat/completions"
+                            store?.saveWorkingEndpoint(base, "$base/api/v1/chat/completions")
+                            "Connected via /api/v1/models • ${latency}ms • $count model(s)"
+                        } else {
+                            error("HTTP ${resp.code}")
+                        }
+                    }
+                }
+            }
+            if (modelsCheck.isSuccess) return modelsCheck
+        }
         return sendChatInternal(config, "Reply briefly.", "Say OK", store).map { (path, reply) ->
             "Connected via $path! Reply: ${reply.take(60)}"
         }
+    }
+
+    /**
+     * Calls the dedicated strict-JSON autonomous planner endpoint `POST <base>/api/v1/device-plan`
+     * when the user has a compatible Universal AI Bridge configured. Returns raw JSON text or null.
+     */
+    suspend fun planDeviceStep(
+        config: ApiProviderConfig,
+        goal: String,
+        foregroundPackage: String,
+        screenNodesJson: JSONArray,
+        history: List<String>,
+        screenWidthPx: Int,
+        screenHeightPx: Int
+    ): String? = withContext(Dispatchers.IO) {
+        if (!config.isUniversalBridge) return@withContext null
+        val base = normalizeBridgeBase(config.baseUrl)
+        val key = config.apiKey.trim()
+        if (!base.startsWith("https://") || key.isBlank()) return@withContext null
+        runCatching {
+            val payload = JSONObject().apply {
+                put("goal", goal)
+                put("foregroundPackage", foregroundPackage)
+                put("screenWidth", screenWidthPx)
+                put("screenHeight", screenHeightPx)
+                put("nodes", screenNodesJson)
+                put("history", JSONArray(history.takeLast(12)))
+            }
+            val req = Request.Builder()
+                .url("$base/api/v1/device-plan")
+                .header("Authorization", "Bearer $key")
+                .header("Accept", "application/json")
+                .post(payload.toString().toRequestBody(jsonMedia))
+                .build()
+            http.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (resp.isSuccessful && !isHtmlPayload(raw) && raw.isNotBlank()) raw else null
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Synthesizes expressive speech via Universal AI Bridge TTS endpoints
+     * (`/api/v1/audio/speech`, `/api/tts`, `/api/v1/tts`).
+     * Returns raw audio bytes + content-type (e.g. "audio/mpeg", "audio/wav", "audio/pcm").
+     */
+    suspend fun synthesizeUniversalSpeech(
+        config: ApiProviderConfig,
+        text: String,
+        voiceId: String,
+        isFemale: Boolean
+    ): Pair<ByteArray, String>? = withContext(Dispatchers.IO) {
+        val base = normalizeBridgeBase(config.baseUrl)
+        val key = config.apiKey.trim()
+        if (!base.startsWith("https://") || text.isBlank()) return@withContext null
+
+        val mappedOpenAiVoice = if (isFemale) "nova" else "onyx"
+        val body = JSONObject().apply {
+            put("model", "tts-1")
+            put("input", text)
+            put("text", text)
+            put("voice", voiceId.ifBlank { mappedOpenAiVoice })
+            put("fallbackVoice", mappedOpenAiVoice)
+            put("response_format", "mp3")
+        }.toString().toRequestBody(jsonMedia)
+
+        val candidates = listOf(
+            "$base/api/v1/audio/speech",
+            "$base/api/tts",
+            "$base/api/v1/tts",
+            "$base/v1/audio/speech"
+        )
+        for (url in candidates) {
+            val result = runCatching {
+                val rb = Request.Builder()
+                    .url(url)
+                    .post(body)
+                    .addHeader("Accept", "audio/mpeg, audio/wav, audio/*, application/json")
+                if (key.isNotBlank()) {
+                    rb.addHeader("Authorization", "Bearer $key")
+                    rb.addHeader("x-api-key", key)
+                }
+                http.newCall(rb.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                    val bytes = resp.body?.bytes() ?: return@use null
+                    if (bytes.isEmpty()) return@use null
+                    if (contentType.contains("html")) return@use null
+                    if (contentType.contains("json")) {
+                        val json = JSONObject(String(bytes, Charsets.UTF_8))
+                        val b64 = json.optString("audio")
+                            .ifBlank { json.optString("audioBase64") }
+                            .ifBlank { json.optString("data") }
+                        if (b64.isBlank()) return@use null
+                        val cleanB64 = b64.substringAfter("base64,", b64)
+                        val decoded = android.util.Base64.decode(cleanB64, android.util.Base64.DEFAULT)
+                        val mime = json.optString("mimeType", "audio/mpeg")
+                        decoded to mime
+                    } else {
+                        bytes to contentType.ifBlank { "audio/mpeg" }
+                    }
+                }
+            }.getOrNull()
+            if (result != null && result.first.size > 128) return@withContext result
+        }
+        null
+    }
+
+    fun buildUniversalLiveVoiceWsUrl(config: ApiProviderConfig): String? {
+        val base = normalizeBridgeBase(config.baseUrl)
+        if (!base.startsWith("https://")) return null
+        val wsBase = base.replaceFirst("https://", "wss://")
+        return "$wsBase/api/live-voice"
     }
 
     suspend fun pingConnector(connector: ConnectorItem): Result<String> = withContext(Dispatchers.IO) {

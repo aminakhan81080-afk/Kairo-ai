@@ -159,13 +159,16 @@ fun GuardianScreen(
         }
     }
 
-    val strobeTransition = rememberInfiniteTransition(label = "siren_strobe")
-    val strobeAlpha by strobeTransition.animateFloat(
-        initialValue = 0.08f,
-        targetValue = 0.42f,
-        animationSpec = infiniteRepeatable(tween(380), RepeatMode.Reverse),
-        label = "strobe_alpha"
-    )
+    val strobeAlpha = if (sirenActive) {
+        val strobeTransition = rememberInfiniteTransition(label = "siren_strobe")
+        val anim by strobeTransition.animateFloat(
+            initialValue = 0.08f,
+            targetValue = 0.42f,
+            animationSpec = infiniteRepeatable(tween(380), RepeatMode.Reverse),
+            label = "strobe_alpha"
+        )
+        anim
+    } else 0f
 
     Box(
         modifier = Modifier

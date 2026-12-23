@@ -9,6 +9,7 @@ import com.google.firebase.firestore.ServerTimestamp
 
 enum class SoulTone(val label: String, val promptHint: String) {
     WARM("Warm", "Speak warmly like a brilliant, supportive best friend and co-pilot."),
+    CARING("Caring", "Speak with deep genuine care, affection, and fikar (check in softly, comfort when stressed, encourage warmly in natural Hinglish/English)."),
     TACTICAL("Tactical", "Speak crisply, strategically, and concisely like an elite operations commander."),
     HYPE("Hype", "Speak energetically with bold creator momentum and excitement."),
     CALM("Calm", "Speak serenely, reassuringly, and thoughtfully with steady clarity.")
