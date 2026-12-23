@@ -217,6 +217,13 @@ class OmniViewModel(
         }
     }
 
+    var universalTaskPlanner: (suspend (String) -> String?)? = null
+
+    suspend fun planActionJson(plannerSystemPrompt: String, userPrompt: String): String =
+        runCatching { aiEngine.generateQuickActionPlan(plannerSystemPrompt, userPrompt) }
+            .onFailure { Log.e(TAG, "planActionJson failed: ${it.message}", it) }
+            .getOrDefault("")
+
     fun sendChatMessage(
         prompt: String,
         image: Bitmap? = null,

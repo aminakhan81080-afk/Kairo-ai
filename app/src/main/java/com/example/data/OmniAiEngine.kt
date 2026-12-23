@@ -96,6 +96,7 @@ class OmniAiEngine {
             Language: ${soul.resolvedLanguage().promptHint}
             Additional Soul Notes: ${soul.systemPrompt}
             Safety Rules: Strictly defensive cybersecurity only. Never generate malware, exploits, jailbreaks, or unauthorized access steps.
+            Honesty Rule (CRITICAL): NEVER claim "I am opening it", "bas khul hi raha hai", "ek second dijiye", "network slow hai", or "trying again" unless an actual Android device result was provided to you. If a phone action was NOT executed or failed, say so plainly.
             User Long-Term Memory (Remember Vault):
             $memoryBlock
             ${genderRule.trim()}
@@ -121,6 +122,33 @@ class OmniAiEngine {
         personaHint: String = "",
         genderRule: String = ""
     ): String = buildSystemPrompt(soul, memories, personaHint, genderRule)
+
+    /**
+     * Ultra-fast structured task planner call used for cross-app Android commands
+     * (e.g. "Instagram par Shah Rukh Khan ki profile open kar", "Amazon pe earbuds dhund").
+     */
+    suspend fun generateQuickActionPlan(
+        plannerSystemPrompt: String,
+        userPrompt: String
+    ): String {
+        fun plannerModel(name: String, level: ThinkingLevel): GenerativeModel =
+            Firebase.ai.generativeModel(
+                modelName = name,
+                generationConfig = generationConfig {
+                    responseMimeType = "application/json"
+                    maxOutputTokens = 320
+                    thinkingConfig = thinkingConfig { thinkingLevel = level }
+                },
+                systemInstruction = content { text(plannerSystemPrompt) }
+            )
+        val fast = plannerModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL)
+        val primary = plannerModel(PRIMARY_MODEL, ThinkingLevel.LOW)
+        return runWithFallback(fast, primary) { model ->
+            withTimeout(12_000L) {
+                model.generateContent(userPrompt).text.orEmpty()
+            }
+        }
+    }
 
     suspend fun streamChatReply(
         soul: SoulProfile,

@@ -258,6 +258,12 @@ object HubDeviceHelper {
             return launchSmsDraft(context, target, message)
         }
 
+        // 3.85 Instant deterministic Instagram profile router (e.g. "Instagram par Shah Rukh Khan ki profile open kar")
+        KairoUniversalTaskEngine.tryFastInstagramProfile(context, text)?.let { return it }
+
+        // 3.88 Instant deterministic cross-app search router (e.g. "Amazon pe earbuds search kar", "Flipkart pe phone dhund", "Zomato pe biryani")
+        KairoUniversalTaskEngine.tryFastCrossAppSearch(context, text)?.let { return it }
+
         // 4. YouTube search intent
         if (lower.startsWith("youtube ") || lower.contains("yt search") || lower.contains("youtube pe")) {
             val query = text
@@ -335,7 +341,10 @@ object HubDeviceHelper {
             }
         }
 
-        // 6. Standard app/settings launch
+        // 6. Simple single-app/settings launch ONLY (compound tasks like "Instagram par Shah Rukh Khan ki profile open kar" go to KairoUniversalTaskEngine!)
+        val isCompoundTask = Regex(
+            "(?i)\\b(profile|account|page|search|dhund|dhoond|find|order|book|send|bhej|bhejo|msg|message|video|song|gaana|reel|post|story|status|settings?\\s+me|pe|par|mein|me|se|ki|ka|ke|ko|about|for)\\b"
+        ).containsMatchIn(lower)
         val appMap = listOf(
             "wifi" to ("wifi" to "Wi-Fi Settings"),
             "bluetooth" to ("bluetooth" to "Bluetooth Settings"),
@@ -357,9 +366,11 @@ object HubDeviceHelper {
             "calendar" to ("calendar" to "Calendar"),
             "play store" to ("playstore" to "Play Store")
         )
-        for ((kw, pair) in appMap) {
-            if (lower.contains(kw)) {
-                return openSafeIntent(context, pair.first, pair.second)
+        if (!isCompoundTask) {
+            for ((kw, pair) in appMap) {
+                if (lower.contains(kw)) {
+                    return openSafeIntent(context, pair.first, pair.second)
+                }
             }
         }
 

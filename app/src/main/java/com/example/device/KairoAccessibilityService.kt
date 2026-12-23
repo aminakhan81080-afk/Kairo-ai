@@ -1,19 +1,21 @@
 package com.example.device
 
 import android.accessibilityservice.AccessibilityService
+import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 
 /**
- * Opt-in, user-controlled Accessibility Helper for Kairo.
+ * Opt-in, user-controlled Accessibility Helper for Kairo across ALL apps.
  * Performs safe global actions (Home, Back, Recents, Notifications, Quick Settings)
- * and user-triggered UI helpers (tap visible label, scroll, type into focused input,
- * or return a brief visible label summary when explicitly asked).
+ * and user-triggered UI helpers (tap visible label, search inside any app, type + submit,
+ * scroll, or return a brief visible label summary when explicitly asked).
  * Always skips password fields and performs zero background logging.
  */
 class KairoAccessibilityService : AccessibilityService() {
@@ -62,7 +64,7 @@ class KairoAccessibilityService : AccessibilityService() {
 
         /**
          * Returns a concise summary of visible non-password text labels on the active window.
-         * Called strictly on explicit user request ("screen pe kya hai", "read screen").
+         * Called strictly on explicit user request or task planning when enabled.
          */
         fun readVisibleScreenSummary(maxItems: Int = 28): String? {
             val svc = instance ?: return null
@@ -101,6 +103,33 @@ class KairoAccessibilityService : AccessibilityService() {
         }
 
         /**
+         * Finds and clicks a search tab/button/bar in ANY app (Instagram, YouTube, Zomato,
+         * Amazon, Flipkart, Telegram, Settings, Chrome, Spotify, etc.).
+         */
+        fun findAndClickSearchTrigger(): Boolean {
+            val svc = instance ?: return false
+            val root = svc.rootInActiveWindow ?: return false
+            return try {
+                val searchIds = listOf(
+                    "search_tab", "action_bar_search_edit_text", "search_src_text",
+                    "search_box", "search_bar", "search_button", "action_search",
+                    "menu_search", "et_search", "search_input", "rs_search_src_text",
+                    "search_edit_text", "chrome_search"
+                )
+                val searchLabels = listOf(
+                    "search and explore", "search", "explore", "find", "khoj", "dhundo"
+                )
+                val node = findNodeByIds(root, searchIds)
+                    ?: searchLabels.firstNotNullOfOrNull { findBestTextNode(root, it) }
+                    ?: return false
+                clickNodeOrAncestor(node)
+            } finally {
+                @Suppress("DEPRECATION")
+                runCatching { root.recycle() }
+            }
+        }
+
+        /**
          * Scrolls the active scrollable container forward (down) or backward (up).
          */
         fun scrollScreen(forward: Boolean): Boolean {
@@ -121,9 +150,10 @@ class KairoAccessibilityService : AccessibilityService() {
         }
 
         /**
-         * Sets text inside the currently focused or first editable non-password input field.
+         * Sets text inside the currently focused or first editable non-password input field,
+         * and optionally submits IME Enter / Search.
          */
-        fun typeIntoEditable(text: String): Boolean {
+        fun typeIntoEditable(text: String, submit: Boolean = false): Boolean {
             val svc = instance ?: return false
             if (text.isBlank()) return false
             val root = svc.rootInActiveWindow ?: return false
@@ -133,11 +163,80 @@ class KairoAccessibilityService : AccessibilityService() {
                     putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
                 }
                 target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                val typed = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                if (submit && typed) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                    } else {
+                        findBestTextNode(root, "search")?.let { clickNodeOrAncestor(it) }
+                    }
+                }
+                typed
             } finally {
                 @Suppress("DEPRECATION")
                 runCatching { root.recycle() }
             }
+        }
+
+        /**
+         * Presses IME Enter/Search on focused input or clicks common submit buttons.
+         */
+        fun pressEnterOrSubmit(): Boolean {
+            val svc = instance ?: return false
+            val root = svc.rootInActiveWindow ?: return false
+            return try {
+                val focused = findEditableNode(root)
+                if (focused != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    if (focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) {
+                        return true
+                    }
+                }
+                listOf("send", "search", "go", "submit", "done").any { label ->
+                    val n = findBestTextNode(root, label)
+                    n != null && clickNodeOrAncestor(n)
+                }
+            } finally {
+                @Suppress("DEPRECATION")
+                runCatching { root.recycle() }
+            }
+        }
+
+        /**
+         * Cross-app automated search helper: waits for the target app to come to foreground,
+         * opens its search bar/tab if needed, types [query], and submits Enter.
+         */
+        suspend fun automateSearchInActiveApp(
+            expectedPackage: String?,
+            query: String,
+            timeoutMs: Long = 4500L
+        ): Boolean {
+            if (!isConnected() || query.isBlank()) return false
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline) {
+                val cur = _activePackage.value
+                if (expectedPackage.isNullOrBlank() || cur.contains(expectedPackage, ignoreCase = true)) {
+                    break
+                }
+                delay(220L)
+            }
+            delay(500L)
+            // Try typing directly first (if search bar is already focused/visible)
+            if (typeIntoEditable(query, submit = true)) {
+                return true
+            }
+            // Otherwise tap search icon/tab, wait briefly, then type & submit
+            if (findAndClickSearchTrigger()) {
+                delay(650L)
+                if (typeIntoEditable(query, submit = true)) {
+                    return true
+                }
+                // Some apps (like Instagram Explore) require a second tap on the top search box
+                if (findAndClickSearchTrigger()) {
+                    delay(450L)
+                    return typeIntoEditable(query, submit = true)
+                }
+            }
+            return false
         }
 
         private fun collectVisibleLabels(
@@ -162,6 +261,26 @@ class KairoAccessibilityService : AccessibilityService() {
                 if (out.size >= maxItems) break
                 collectVisibleLabels(node.getChild(i), out, maxItems)
             }
+        }
+
+        private fun findNodeByIds(
+            root: AccessibilityNodeInfo,
+            idSubstrings: List<String>
+        ): AccessibilityNodeInfo? {
+            val stack = ArrayDeque<AccessibilityNodeInfo>()
+            stack.add(root)
+            while (stack.isNotEmpty()) {
+                val node = stack.removeLast()
+                if (node.isPassword || !node.isVisibleToUser) continue
+                val vid = node.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
+                if (vid.isNotBlank() && idSubstrings.any { vid.contains(it) }) {
+                    return node
+                }
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { stack.add(it) }
+                }
+            }
+            return null
         }
 
         private fun findBestTextNode(

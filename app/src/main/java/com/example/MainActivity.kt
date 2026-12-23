@@ -272,6 +272,7 @@ private fun OmniWorkspace(
             )
             if (outcome.matched || outcome.title != "No local match") {
                 hubViewModel.logAction("CHAT_CMD", outcome.title, outcome.matched)
+                Toast.makeText(context, "${outcome.title}", Toast.LENGTH_SHORT).show()
                 "${outcome.title}: ${outcome.detail}"
             } else {
                 null
@@ -301,6 +302,28 @@ private fun OmniWorkspace(
         SirenAlertController(context)
     }
 
+    val universalTaskRunner: suspend (String) -> String? = remember(context, hubViewModel, viewModel) {
+        { userCmd ->
+            val plannerPrompt = com.example.hub.KairoUniversalTaskEngine.buildPlannerPrompt(context)
+            val rawPlan = viewModel.planActionJson(plannerPrompt, userCmd)
+            val result = com.example.hub.KairoUniversalTaskEngine.executeRawPlanJson(
+                context = context,
+                rawResponse = rawPlan,
+                onTorchRequest = { enable -> hubViewModel.toggleTorch(context, enable) },
+                onExpenseParsed = { _ -> hubViewModel.parseAndAddExpenses(userCmd) }
+            )
+            if (!result.isNullOrBlank()) {
+                hubViewModel.logAction("TASK_AGENT", result.take(36), true)
+                Toast.makeText(context, result.substringBefore(':'), Toast.LENGTH_SHORT).show()
+            }
+            result
+        }
+    }
+
+    LaunchedEffect(universalTaskRunner) {
+        viewModel.universalTaskPlanner = universalTaskRunner
+    }
+
     val liveVoiceSession = remember(context) {
         KairoLiveVoiceSession(context).apply {
             onTurnCompleted = { uText, aText ->
@@ -314,8 +337,12 @@ private fun OmniWorkspace(
                     onTorchRequest = { enable -> hubViewModel.toggleTorch(context, enable) },
                     onExpenseParsed = { _ -> hubViewModel.parseAndAddExpenses(cmd) }
                 )
-                hubViewModel.logAction("LIVE_CMD", outcome.title, outcome.matched)
-                "${outcome.title}: ${outcome.detail}"
+                if (outcome.matched || outcome.title != "No local match") {
+                    hubViewModel.logAction("LIVE_CMD", outcome.title, outcome.matched)
+                    "${outcome.title}: ${outcome.detail}"
+                } else {
+                    universalTaskRunner(cmd) ?: "${outcome.title}: ${outcome.detail}"
+                }
             }
             onRememberFact = { title, detail ->
                 hubViewModel.addSnippet(title, "Live Voice", detail)
