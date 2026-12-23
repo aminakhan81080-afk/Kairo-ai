@@ -281,6 +281,53 @@ class OmniViewModel(
         syncAvatarState()
     }
 
+    fun appendLiveVoiceTurn(userText: String, aiText: String) {
+        val u = userText.trim()
+        val a = aiText.trim()
+        val additions = mutableListOf<ChatMessage>()
+        if (u.isNotBlank()) {
+            additions += ChatMessage(
+                id = UUID.randomUUID().toString(),
+                isUser = true,
+                text = u
+            )
+            aiHistory.add(content("user") { text(u) })
+        }
+        if (a.isNotBlank()) {
+            additions += ChatMessage(
+                id = UUID.randomUUID().toString(),
+                isUser = false,
+                text = a,
+                isStreaming = false
+            )
+            aiHistory.add(content("model") { text(a) })
+        }
+        if (additions.isNotEmpty()) {
+            _messages.value = _messages.value + additions
+            while (aiHistory.size > 24) {
+                aiHistory.removeAt(0)
+            }
+        }
+    }
+
+    fun recentChatSummary(): String = _messages.value
+        .takeLast(6)
+        .joinToString("\n") { msg ->
+            "${if (msg.isUser) "User" else "Kairo"}: ${msg.text.take(180)}"
+        }
+
+    fun buildLiveSystemPrompt(): String {
+        val soul = currentSoul()
+        val memories = currentMemories().take(8).joinToString("; ") { "${it.title}: ${it.content.take(90)}" }
+        return buildString {
+            appendLine("You are ${soul.assistantName}, tone: ${soul.resolvedTone().label}, preferred language: ${soul.resolvedLanguage().label}.")
+            appendLine(soul.systemPrompt)
+            if (memories.isNotBlank()) {
+                appendLine("Known Vault facts: $memories")
+            }
+        }
+    }
+
     // --- PILOT ACTIONS ---
     fun updatePilotUrl(url: String) {
         val cleaned = url.trim()

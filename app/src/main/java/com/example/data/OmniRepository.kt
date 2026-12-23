@@ -48,7 +48,11 @@ class OmniRepository(private val db: FirebaseFirestore) {
 
     // --- SOUL PROFILE ---
     fun observeSoul(): Flow<SoulProfile> = flow {
-        val uid = requireUserId()
+        val uid = auth.currentUser?.uid
+        if (uid == null) {
+            emit(SoulProfile())
+            return@flow
+        }
         val path = "users/$uid/soul/active"
         emitAll(
             userDoc(uid).collection("soul").document("active")
@@ -68,9 +72,10 @@ class OmniRepository(private val db: FirebaseFirestore) {
     }
 
     suspend fun saveSoul(profile: SoulProfile): Result<Unit> {
-        var path = "users/${auth.currentUser?.uid ?: "unauth"}/soul/active"
+        val uid = auth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Sign in with Google in Vault tab to sync to cloud."))
+        var path = "users/$uid/soul/active"
         return try {
-            val uid = requireUserId()
             val cleanName = profile.assistantName.trim().take(40).ifBlank { "Kairo" }
             val cleanPrompt = profile.systemPrompt.trim().take(1500)
             val docRef = userDoc(uid).collection("soul").document("active")
@@ -95,7 +100,11 @@ class OmniRepository(private val db: FirebaseFirestore) {
 
     // --- REMEMBER VAULT (MEMORIES) ---
     fun observeMemories(): Flow<List<MemoryItem>> = flow {
-        val uid = requireUserId()
+        val uid = auth.currentUser?.uid
+        if (uid == null) {
+            emit(emptyList())
+            return@flow
+        }
         val path = "users/$uid/memories"
         emitAll(
             userDoc(uid).collection("memories")
@@ -117,9 +126,10 @@ class OmniRepository(private val db: FirebaseFirestore) {
         category: MemoryCategory,
         pinned: Boolean = false
     ): Result<Unit> {
-        var path = "users/${auth.currentUser?.uid ?: "unauth"}/memories"
+        val uid = auth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Sign in with Google in Vault tab to save cloud memories."))
+        var path = "users/$uid/memories"
         return try {
-            val uid = requireUserId()
             val cleanTitle = title.trim().take(80)
             val cleanContent = content.trim().take(1000)
             require(cleanTitle.isNotBlank()) { "Memory title cannot be empty." }
@@ -145,9 +155,10 @@ class OmniRepository(private val db: FirebaseFirestore) {
     }
 
     suspend fun toggleMemoryPin(memoryId: String, pinned: Boolean): Result<Unit> {
-        var path = "users/${auth.currentUser?.uid ?: "unauth"}/memories/$memoryId"
+        val uid = auth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Sign in with Google in Vault tab to sync changes."))
+        var path = "users/$uid/memories/$memoryId"
         return try {
-            val uid = requireUserId()
             require(memoryId.isNotBlank()) { "Memory ID required." }
             val docRef = userDoc(uid).collection("memories").document(memoryId)
             path = docRef.path
@@ -167,9 +178,10 @@ class OmniRepository(private val db: FirebaseFirestore) {
     }
 
     suspend fun deleteMemory(memoryId: String): Result<Unit> {
-        var path = "users/${auth.currentUser?.uid ?: "unauth"}/memories/$memoryId"
+        val uid = auth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Sign in with Google in Vault tab to sync changes."))
+        var path = "users/$uid/memories/$memoryId"
         return try {
-            val uid = requireUserId()
             require(memoryId.isNotBlank()) { "Memory ID required." }
             val docRef = userDoc(uid).collection("memories").document(memoryId)
             path = docRef.path
@@ -185,7 +197,11 @@ class OmniRepository(private val db: FirebaseFirestore) {
 
     // --- CONTENT STUDIO CAMPAIGNS ---
     fun observeCampaigns(): Flow<List<ContentCampaign>> = flow {
-        val uid = requireUserId()
+        val uid = auth.currentUser?.uid
+        if (uid == null) {
+            emit(emptyList())
+            return@flow
+        }
         val path = "users/$uid/campaigns"
         emitAll(
             userDoc(uid).collection("campaigns")
@@ -202,9 +218,10 @@ class OmniRepository(private val db: FirebaseFirestore) {
     }
 
     suspend fun saveCampaign(campaign: ContentCampaign): Result<Unit> {
-        var path = "users/${auth.currentUser?.uid ?: "unauth"}/campaigns"
+        val uid = auth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Sign in with Google in Vault tab to save campaigns to cloud."))
+        var path = "users/$uid/campaigns"
         return try {
-            val uid = requireUserId()
             val cleanTopic = campaign.topic.trim().take(200).ifBlank { "Creator Campaign" }
             val cleanTitle = campaign.title.trim().take(150).ifBlank { cleanTopic }
             val docRef = userDoc(uid).collection("campaigns").document()
@@ -232,9 +249,10 @@ class OmniRepository(private val db: FirebaseFirestore) {
     }
 
     suspend fun deleteCampaign(campaignId: String): Result<Unit> {
-        var path = "users/${auth.currentUser?.uid ?: "unauth"}/campaigns/$campaignId"
+        val uid = auth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Sign in with Google in Vault tab to sync changes."))
+        var path = "users/$uid/campaigns/$campaignId"
         return try {
-            val uid = requireUserId()
             require(campaignId.isNotBlank()) { "Campaign ID required." }
             val docRef = userDoc(uid).collection("campaigns").document(campaignId)
             path = docRef.path
@@ -250,7 +268,11 @@ class OmniRepository(private val db: FirebaseFirestore) {
 
     // --- GUARDIAN LOST-PHONE CONFIG ---
     fun observeGuardianConfig(): Flow<GuardianConfig> = flow {
-        val uid = requireUserId()
+        val uid = auth.currentUser?.uid
+        if (uid == null) {
+            emit(GuardianConfig())
+            return@flow
+        }
         val path = "users/$uid/guardian/config"
         emitAll(
             userDoc(uid).collection("guardian").document("config")
@@ -270,9 +292,10 @@ class OmniRepository(private val db: FirebaseFirestore) {
     }
 
     suspend fun saveGuardianConfig(config: GuardianConfig): Result<Unit> {
-        var path = "users/${auth.currentUser?.uid ?: "unauth"}/guardian/config"
+        val uid = auth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Sign in with Google in Vault tab to save Guardian settings."))
+        var path = "users/$uid/guardian/config"
         return try {
-            val uid = requireUserId()
             val cleanPhrase = config.triggerPhrase.trim().take(60).ifBlank { "Help kairo" }
             val docRef = userDoc(uid).collection("guardian").document("config")
             path = docRef.path
@@ -295,7 +318,11 @@ class OmniRepository(private val db: FirebaseFirestore) {
 
     // --- DEFENSIVE THREAT SCANS ---
     fun observeThreatScans(): Flow<List<ThreatScan>> = flow {
-        val uid = requireUserId()
+        val uid = auth.currentUser?.uid
+        if (uid == null) {
+            emit(emptyList())
+            return@flow
+        }
         val path = "users/$uid/threats"
         emitAll(
             userDoc(uid).collection("threats")
@@ -313,9 +340,10 @@ class OmniRepository(private val db: FirebaseFirestore) {
     }
 
     suspend fun saveThreatScan(scan: ThreatScan): Result<Unit> {
-        var path = "users/${auth.currentUser?.uid ?: "unauth"}/threats"
+        val uid = auth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Sign in with Google in Vault tab to log scans to cloud."))
+        var path = "users/$uid/threats"
         return try {
-            val uid = requireUserId()
             val docRef = userDoc(uid).collection("threats").document()
             path = docRef.path
             val payload = mapOf(
@@ -339,9 +367,10 @@ class OmniRepository(private val db: FirebaseFirestore) {
     }
 
     suspend fun deleteThreatScan(threatId: String): Result<Unit> {
-        var path = "users/${auth.currentUser?.uid ?: "unauth"}/threats/$threatId"
+        val uid = auth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Sign in with Google in Vault tab to sync changes."))
+        var path = "users/$uid/threats/$threatId"
         return try {
-            val uid = requireUserId()
             require(threatId.isNotBlank()) { "Threat ID required." }
             val docRef = userDoc(uid).collection("threats").document(threatId)
             path = docRef.path

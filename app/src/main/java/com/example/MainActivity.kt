@@ -20,10 +20,12 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -63,10 +65,15 @@ import com.example.data.configureAppCheck
 import com.example.device.OmniSpeechController
 import com.example.device.OmniTtsController
 import com.example.device.SirenAlertController
-import com.example.ui.auth.AuthScreen
+import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.auth.signOutOmni
+import com.example.hub.HubDeviceHelper
+import com.example.hub.HubLocalStore
+import com.example.hub.HubViewModel
 import com.example.ui.screens.BrowserPilotScreen
 import com.example.ui.screens.GuardianScreen
+import com.example.ui.screens.KairoHubScreen
+import com.example.ui.screens.LiveVoiceOverlay
 import com.example.ui.screens.MemoryVaultScreen
 import com.example.ui.screens.VoiceCoreScreen
 import com.example.ui.theme.CyanContainer
@@ -75,6 +82,7 @@ import com.example.ui.theme.OmniTheme
 import com.example.ui.theme.SurfaceSlate
 import com.example.ui.theme.VoidObsidian
 import com.example.ui.viewmodel.OmniViewModel
+import com.example.voice.KairoLiveVoiceSession
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -88,7 +96,8 @@ private enum class OmniDestination(
     ORB("Core", Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_core"),
     PILOT("Pilot", Icons.Rounded.Public, Icons.Outlined.Public, "nav_pilot"),
     GUARDIAN("Shield", Icons.Rounded.Shield, Icons.Outlined.Shield, "nav_shield"),
-    VAULT("Vault", Icons.Rounded.Memory, Icons.Outlined.Memory, "nav_vault")
+    VAULT("Vault", Icons.Rounded.Memory, Icons.Outlined.Memory, "nav_vault"),
+    HUB("Hub", Icons.Rounded.Widgets, Icons.Outlined.Widgets, "nav_hub")
 }
 
 class MainActivity : ComponentActivity() {
@@ -126,24 +135,24 @@ private fun OmniAppRoot() {
     }
 
     val user = currentUser
-    if (user == null) {
-        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
-    } else {
-        key(user.uid) {
-            OmniWorkspace(
-                userId = user.uid,
-                userEmail = user.email.orEmpty(),
-                userDisplayName = user.displayName.orEmpty()
-            )
-        }
+    key(user?.uid ?: "guest") {
+        OmniWorkspace(
+            userId = user?.uid ?: "guest",
+            isSignedIn = user != null,
+            userEmail = user?.email.orEmpty(),
+            userDisplayName = user?.displayName.orEmpty(),
+            onAuthChanged = { currentUser = Firebase.auth.currentUser }
+        )
     }
 }
 
 @Composable
 private fun OmniWorkspace(
     userId: String,
+    isSignedIn: Boolean,
     userEmail: String,
-    userDisplayName: String
+    userDisplayName: String,
+    onAuthChanged: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -158,8 +167,18 @@ private fun OmniWorkspace(
         }
     )
 
+    val hubViewModel: HubViewModel = viewModel(
+        key = "hub_$userId",
+        factory = viewModelFactory {
+            initializer {
+                HubViewModel(store = HubLocalStore(context.applicationContext))
+            }
+        }
+    )
+
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var partialTranscript by remember { mutableStateOf("") }
+    var showLiveVoice by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
@@ -200,11 +219,37 @@ private fun OmniWorkspace(
         SirenAlertController(context)
     }
 
+    val liveVoiceSession = remember(context) {
+        KairoLiveVoiceSession(context).apply {
+            onTurnCompleted = { uText, aText ->
+                viewModel.appendLiveVoiceTurn(uText, aText)
+                hubViewModel.logAction("LIVE", "Voice turn logged", true)
+            }
+            onExecuteDeviceCommand = { cmd ->
+                val outcome = HubDeviceHelper.runFastCommand(
+                    context = context,
+                    rawInput = cmd,
+                    onTorchRequest = { enable -> hubViewModel.toggleTorch(context, enable) },
+                    onExpenseParsed = { _ -> hubViewModel.parseAndAddExpenses(cmd) }
+                )
+                hubViewModel.logAction("LIVE_CMD", outcome.title, outcome.matched)
+                "${outcome.title}: ${outcome.detail}"
+            }
+            onRememberFact = { title, detail ->
+                hubViewModel.addSnippet(title, "Live Voice", detail)
+                viewModel.addMemory(title, detail, com.example.data.MemoryCategory.FACT, false)
+                hubViewModel.logAction("MEMORY", "Saved: $title", true)
+                "Saved $title to Kairo memory."
+            }
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             speechController.stop()
             ttsController.release()
             sirenController.stopSiren()
+            liveVoiceSession.release()
         }
     }
 
@@ -293,6 +338,16 @@ private fun OmniWorkspace(
                             onStopVoiceCapture = { speechController.stop() },
                             onSpeakText = { ttsController.speak(it) },
                             onStopSpeaking = { ttsController.stop() },
+                            onOpenLiveVoice = {
+                                speechController.stop()
+                                ttsController.stop()
+                                showLiveVoice = true
+                                liveVoiceSession.start(
+                                    systemPrompt = viewModel.buildLiveSystemPrompt(),
+                                    recentContext = viewModel.recentChatSummary()
+                                )
+                            },
+                            onOpenHub = { selectedTab = 4 },
                             partialTranscript = partialTranscript
                         )
 
@@ -313,18 +368,67 @@ private fun OmniWorkspace(
 
                         3 -> MemoryVaultScreen(
                             viewModel = viewModel,
+                            isSignedIn = isSignedIn,
                             userEmail = userEmail,
                             userDisplayName = userDisplayName,
+                            onSignIn = {
+                                onGoogleSignInClicked(
+                                    context = context,
+                                    credentialManager = credentialManager,
+                                    scope = scope,
+                                    onAuthSuccess = {
+                                        onAuthChanged()
+                                        Toast.makeText(context, "Cloud Vault synced", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onAuthError = { msg ->
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    },
+                                    onAuthCancelled = {}
+                                )
+                            },
                             onSignOut = {
                                 speechController.stop()
                                 ttsController.stop()
                                 sirenController.stopSiren()
-                                signOutOmni(credentialManager, scope)
+                                liveVoiceSession.stop()
+                                showLiveVoice = false
+                                signOutOmni(credentialManager, scope) {
+                                    onAuthChanged()
+                                }
+                            }
+                        )
+
+                        4 -> KairoHubScreen(
+                            hubViewModel = hubViewModel,
+                            onAskCoreChat = { prompt ->
+                                selectedTab = 0
+                                viewModel.sendChatMessage(prompt, null) { reply ->
+                                    ttsController.speak(reply)
+                                }
+                            },
+                            onShowMessage = { msg ->
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                             }
                         )
                     }
                 }
             }
+        }
+
+        if (showLiveVoice) {
+            LiveVoiceOverlay(
+                session = liveVoiceSession,
+                onRetry = {
+                    liveVoiceSession.start(
+                        systemPrompt = viewModel.buildLiveSystemPrompt(),
+                        recentContext = viewModel.recentChatSummary()
+                    )
+                },
+                onClose = {
+                    liveVoiceSession.stop()
+                    showLiveVoice = false
+                }
+            )
         }
     }
 }

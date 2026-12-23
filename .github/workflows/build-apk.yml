@@ -57,10 +57,43 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Create temporary debug keystore
+      - name: Restore Firebase config and debug token
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          FIREBASE_APPCHECK_DEBUG_TOKEN: ${{ secrets.FIREBASE_APPCHECK_DEBUG_TOKEN }}
         run: |
           set -euo pipefail
-          if [ -f ./debug.keystore ]; then
+          if [ -n "${GOOGLE_SERVICES_JSON:-}" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "Restored app/google-services.json from repository secret."
+          elif [ -f app/google-services.json ]; then
+            echo "Using checked-in app/google-services.json."
+          else
+            echo "::warning::GOOGLE_SERVICES_JSON secret is not set and app/google-services.json is missing."
+          fi
+
+          if [ -n "${FIREBASE_APPCHECK_DEBUG_TOKEN:-}" ]; then
+            mkdir -p app/src/debug/res/values
+            cat > app/src/debug/res/values/appcheck_debug.xml <<EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="firebase_appcheck_debug_token" translatable="false">${FIREBASE_APPCHECK_DEBUG_TOKEN}</string>
+          </resources>
+          EOF
+            echo "Configured debug App Check token resource."
+          else
+            echo "::warning::FIREBASE_APPCHECK_DEBUG_TOKEN secret is not set; App Check will rely on launch Intent extra."
+          fi
+
+      - name: Create or restore debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > ./debug.keystore
+            echo "Restored ./debug.keystore from DEBUG_KEYSTORE_BASE64 secret."
+          elif [ -f ./debug.keystore ]; then
             echo "Existing ./debug.keystore detected; skipping generation."
           else
             if [ -z "${JAVA_HOME:-}" ] || [ ! -x "$JAVA_HOME/bin/keytool" ]; then
@@ -183,7 +216,7 @@ jobs:
           **Notice:**
           - This APK is intended for testing only.
           - This is **not** a Play Store production release.
-          - This APK is signed only with a temporary debug keystore generated on the workflow runner.
+          - Download the APK directly from the Assets section below.
           EOF
           )
 
@@ -192,6 +225,12 @@ jobs:
             --title "$RELEASE_TITLE" \
             --notes "$RELEASE_NOTES" \
             --latest
+
+      - name: Clean up temporary secret files
+        if: always()
+        run: |
+          rm -f ./debug.keystore
+          rm -f app/src/debug/res/values/appcheck_debug.xml
 
       - name: Report APK download result
         if: always()

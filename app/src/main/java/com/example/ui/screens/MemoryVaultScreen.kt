@@ -73,8 +73,10 @@ import com.example.ui.viewmodel.OmniViewModel
 @Composable
 fun MemoryVaultScreen(
     viewModel: OmniViewModel,
+    isSignedIn: Boolean,
     userEmail: String,
     userDisplayName: String,
+    onSignIn: () -> Unit,
     onSignOut: () -> Unit
 ) {
     val soulUi by viewModel.soulState.collectAsStateWithLifecycle()
@@ -517,32 +519,48 @@ fun MemoryVaultScreen(
                         }
                         Column {
                             Text(
-                                text = userDisplayName.ifBlank { "Kairo Operator" },
+                                text = if (isSignedIn) userDisplayName.ifBlank { "Kairo Operator" } else "Guest Mode",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = userEmail.ifBlank { "Google Account Synced" },
+                                text = if (isSignedIn) {
+                                    userEmail.ifBlank { "Google Account Synced" }
+                                } else {
+                                    "Optional Google sign-in for cloud sync"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
-                    OutlinedButton(
-                        onClick = onSignOut,
-                        border = BorderStroke(1.dp, AlertCoral.copy(alpha = 0.6f)),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("sign_out_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Logout,
-                            contentDescription = "Sign out",
-                            tint = AlertCoral,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Sign Out", color = AlertCoral)
+                    if (isSignedIn) {
+                        OutlinedButton(
+                            onClick = onSignOut,
+                            border = BorderStroke(1.dp, AlertCoral.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("sign_out_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                contentDescription = "Sign out",
+                                tint = AlertCoral,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Sign Out", color = AlertCoral)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onSignIn,
+                            border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("vault_google_sign_in_button")
+                        ) {
+                            Text("Sign In", color = ElectricCyan, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -38,9 +39,11 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PhoneInTalk
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,6 +62,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -100,6 +104,8 @@ fun VoiceCoreScreen(
     onStopVoiceCapture: () -> Unit,
     onSpeakText: (String) -> Unit,
     onStopSpeaking: () -> Unit,
+    onOpenLiveVoice: () -> Unit,
+    onOpenHub: () -> Unit,
     partialTranscript: String
 ) {
     val context = LocalContext.current
@@ -128,6 +134,26 @@ fun VoiceCoreScreen(
     ) { granted ->
         if (granted) {
             onStartVoiceCapture()
+        }
+    }
+
+    val liveMicPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onOpenLiveVoice()
+        }
+    }
+
+    val triggerLiveVoice: () -> Unit = {
+        val hasPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasPerm) {
+            onOpenLiveVoice()
+        } else {
+            liveMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
@@ -162,7 +188,38 @@ fun VoiceCoreScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    onClick = triggerLiveVoice,
+                    color = SignalEmerald.copy(alpha = 0.16f),
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, SignalEmerald.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("header_live_voice_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PhoneInTalk,
+                            contentDescription = "Start Live Voice Call",
+                            tint = SignalEmerald,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "LIVE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SignalEmerald,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
                 IconButton(
                     onClick = {
                         if (isSpeaking) onStopSpeaking()
@@ -221,6 +278,40 @@ fun VoiceCoreScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = SignalEmerald,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Prominent Real-Time Live Voice Call Button
+                    Surface(
+                        onClick = triggerLiveVoice,
+                        shape = CircleShape,
+                        color = Color.Transparent,
+                        border = BorderStroke(1.5.dp, Brush.horizontalGradient(listOf(SignalEmerald, ElectricCyan))),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(CircleShape)
+                            .background(Brush.horizontalGradient(listOf(SignalEmerald.copy(alpha = 0.22f), ElectricCyan.copy(alpha = 0.20f))))
+                            .testTag("start_live_voice_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhoneInTalk,
+                                contentDescription = "Start Live Voice Chat",
+                                tint = SignalEmerald,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Start Live Voice Call",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = ElectricCyan,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
@@ -291,6 +382,42 @@ fun VoiceCoreScreen(
                                         style = MaterialTheme.typography.labelLarge,
                                         color = ElectricCyan,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            onClick = onOpenHub,
+                            color = PlasmaViolet.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, PlasmaViolet.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("core_open_hub_shortcut")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Widgets,
+                                    contentDescription = "Open Kairo Hub",
+                                    tint = PlasmaViolet,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Open Kairo Hub (All Merged Features)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Control • Agents • Arena • Studio • Image • Docs • Plugins",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ElectricCyan
                                     )
                                 }
                             }
