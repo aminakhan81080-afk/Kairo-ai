@@ -107,7 +107,8 @@ import java.util.Locale
 fun LiveVoiceOverlay(
     session: KairoLiveVoiceSession,
     onRetry: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onVoiceSelected: (com.example.voice.KairoVoiceOption) -> Unit = {}
 ) {
     val context = LocalContext.current
     val state by session.state.collectAsStateWithLifecycle()
@@ -232,14 +233,17 @@ fun LiveVoiceOverlay(
                 KAIRO_LIVE_VOICES.forEach { voice ->
                     val active = selectedVoice.id == voice.id
                     Surface(
-                        onClick = { session.setVoice(voice) },
+                        onClick = {
+                            session.setVoice(voice)
+                            onVoiceSelected(voice)
+                        },
                         color = if (active) CyanContainer else SurfaceElevated,
                         shape = CircleShape,
                         border = BorderStroke(1.dp, if (active) ElectricCyan else OutlineSubtle),
                         modifier = Modifier.testTag("live_voice_${voice.id.lowercase()}")
                     ) {
                         Text(
-                            text = "${voice.label} · ${voice.vibe}",
+                            text = voice.label,
                             style = MaterialTheme.typography.labelSmall,
                             color = if (active) ElectricCyan else TextSecondary,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
@@ -297,10 +301,13 @@ fun LiveVoiceOverlay(
                         .background(VoidObsidian),
                     contentAlignment = Alignment.Center
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_omni_avatar_core),
-                        contentDescription = "Kairo Live Voice Avatar",
-                        contentScale = ContentScale.Crop,
+                    com.example.ui.components.AnimatedTalkingAvatar(
+                        closedResId = selectedVoice.avatarClosedResId,
+                        openResId = selectedVoice.avatarOpenResId,
+                        isSpeaking = state == LiveVoiceState.SPEAKING,
+                        isListening = state == LiveVoiceState.LISTENING,
+                        audioLevel = audioLevel,
+                        contentDescription = "${selectedVoice.displayName} Live Avatar",
                         modifier = Modifier.fillMaxSize()
                     )
                     if (state == LiveVoiceState.CONNECTING) {

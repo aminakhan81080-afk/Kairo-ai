@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Kairo</string>
+    <string name="kairo_accessibility_description">Kairo Helper lets you trigger safe global navigation shortcuts (Home, Back, Recents, Notifications) inside Kairo. It does not read private screen text or passwords.</string>
+    <string name="kairo_notification_description">Kairo Notification Digest shows recent notification titles locally inside Kairo Hub when you enable access. Data stays on your device.</string>
 </resources>

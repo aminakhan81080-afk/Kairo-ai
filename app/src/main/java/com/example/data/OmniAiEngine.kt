@@ -75,7 +75,8 @@ class OmniAiEngine {
 
     private fun buildSystemPrompt(
         soul: SoulProfile,
-        memories: List<MemoryItem>
+        memories: List<MemoryItem>,
+        personaHint: String = ""
     ): String {
         val memoryBlock = if (memories.isEmpty()) {
             "No saved user memories yet."
@@ -85,11 +86,13 @@ class OmniAiEngine {
                 "- $pin[${it.category}] ${it.title}: ${it.content}"
             }
         }
+        val activePersona = personaHint.trim().ifBlank { soul.systemPrompt }
         return """
             You are ${soul.assistantName}, a hyper-capable multimodal AI companion and autonomous mobile operator.
+            Voice Character / Speaking Style: $activePersona
             Tone: ${soul.resolvedTone().promptHint}
             Language: ${soul.resolvedLanguage().promptHint}
-            Core Persona: ${soul.systemPrompt}
+            Additional Soul Notes: ${soul.systemPrompt}
             Safety Rules: Strictly defensive cybersecurity only. Never generate malware, exploits, jailbreaks, or unauthorized access steps. Focus on protecting the user, automating their own content/workflows ethically, and being astonishingly helpful.
             User Long-Term Memory (Remember Vault):
             $memoryBlock
@@ -109,15 +112,22 @@ class OmniAiEngine {
         systemInstruction = content { text(systemInstructionText) }
     )
 
+    fun composeSystemPrompt(
+        soul: SoulProfile,
+        memories: List<MemoryItem>,
+        personaHint: String = ""
+    ): String = buildSystemPrompt(soul, memories, personaHint)
+
     suspend fun streamChatReply(
         soul: SoulProfile,
         memories: List<MemoryItem>,
         history: List<Content>,
         userPrompt: String,
         image: Bitmap? = null,
+        personaHint: String = "",
         onChunk: (String) -> Unit
     ): String {
-        val sys = buildSystemPrompt(soul, memories)
+        val sys = buildSystemPrompt(soul, memories, personaHint)
         val primary = chatModel(PRIMARY_MODEL, ThinkingLevel.LOW, sys)
         val fallback = chatModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, sys)
 

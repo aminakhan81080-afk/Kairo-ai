@@ -93,21 +93,6 @@ enum class LiveVoiceState(val badge: String) {
     ERROR("ERROR")
 }
 
-data class KairoVoiceOption(
-    val id: String,
-    val label: String,
-    val vibe: String
-)
-
-val KAIRO_LIVE_VOICES = listOf(
-    KairoVoiceOption("Zephyr", "Zephyr", "Natural"),
-    KairoVoiceOption("Aoede", "Aoede", "Warm"),
-    KairoVoiceOption("Puck", "Puck", "Energetic"),
-    KairoVoiceOption("Kore", "Kore", "Calm"),
-    KairoVoiceOption("Charon", "Charon", "Deep"),
-    KairoVoiceOption("Fenrir", "Fenrir", "Bold")
-)
-
 /**
  * Full-duplex bidirectional Gemini Live Voice Session via native Firebase AI Logic.
  * Only activates while the user opens the Live Voice screen (Play-policy compliant).
@@ -223,8 +208,13 @@ class KairoLiveVoiceSession(
         activeJob = sessionScope.launch {
             try {
                 val mergedPrompt = buildString {
-                    appendLine(systemPrompt.ifBlank { "You are Kairo, a natural, warm, sharp AI voice companion." })
-                    appendLine("Reply naturally like a real phone call: concise, conversational, fluent in Hinglish or English to match the user.")
+                    appendLine(voice.personaPrompt)
+                    if (systemPrompt.isNotBlank()) {
+                        appendLine()
+                        appendLine("USER CONTEXT & PREFERENCES:")
+                        appendLine(systemPrompt.take(700))
+                    }
+                    appendLine("Reply naturally like a real phone call: concise, expressive, warm, and fluent in Hinglish or English to match the user.")
                     appendLine("Use run_device_action for safe device shortcuts (flashlight, battery, alarm, timer, opening apps, logging quick expenses).")
                     appendLine("Use remember_fact whenever the user asks you to remember a preference or note.")
                     if (recentContext.isNotBlank()) {

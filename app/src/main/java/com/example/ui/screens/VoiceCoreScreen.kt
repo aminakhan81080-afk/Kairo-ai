@@ -17,10 +17,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -66,8 +68,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -88,6 +93,8 @@ import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.SurfaceSlate
 import com.example.ui.theme.VoidObsidian
 import com.example.ui.viewmodel.OmniViewModel
+import com.example.voice.KAIRO_LIVE_VOICES
+import com.example.voice.KairoVoiceOption
 
 private val QUICK_PROMPTS = listOf(
     "YouTube Short hook idea banao",
@@ -106,13 +113,20 @@ fun VoiceCoreScreen(
     onStopSpeaking: () -> Unit,
     onOpenLiveVoice: () -> Unit,
     onOpenHub: () -> Unit,
+    onVoiceSelected: (KairoVoiceOption) -> Unit = {},
     partialTranscript: String
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+
     val avatarState by viewModel.avatarState.collectAsStateWithLifecycle()
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val isListening by viewModel.isListening.collectAsStateWithLifecycle()
     val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
+    val audioLevel by viewModel.audioLevel.collectAsStateWithLifecycle()
+    val selectedVoice by viewModel.selectedVoice.collectAsStateWithLifecycle()
+    val activeProviderName by viewModel.activeProviderName.collectAsStateWithLifecycle()
     val chatError by viewModel.chatError.collectAsStateWithLifecycle()
     val soulUi by viewModel.soulState.collectAsStateWithLifecycle()
     val soul = (soulUi as? DataUiState.Success)?.data ?: SoulProfile()
@@ -120,6 +134,10 @@ fun VoiceCoreScreen(
     var inputText by remember { mutableStateOf("") }
     var attachedBitmap by remember { mutableStateOf<Bitmap?>(null) }
     val listState = rememberLazyListState()
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshActiveProvider()
+    }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -157,9 +175,9 @@ fun VoiceCoreScreen(
         }
     }
 
-    LaunchedEffect(messages.size) {
+    LaunchedEffect(messages.size, imeVisible) {
         if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex + 1)
+            listState.animateScrollToItem(messages.lastIndex + if (imeVisible) 0 else 1)
         }
     }
 
@@ -172,21 +190,41 @@ fun VoiceCoreScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = if (imeVisible) 6.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
-                Text(
-                    text = soul.assistantName.uppercase(),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = ElectricCyan
-                )
-                Text(
-                    text = "${soul.resolvedTone().label} • ${soul.resolvedLanguage().label} • Gemini Core",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                if (imeVisible) {
+                    Image(
+                        painter = painterResource(id = selectedVoice.avatarResId),
+                        contentDescription = "${selectedVoice.displayName} avatar",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                    )
+                }
+                Column {
+                    Text(
+                        text = soul.assistantName.uppercase(),
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = ElectricCyan,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${selectedVoice.displayName} • ${selectedVoice.vibe} • $activeProviderName",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -256,94 +294,150 @@ fun VoiceCoreScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Avatar Hero Stage
-            item {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    OmniOrbStage(
-                        avatarState = avatarState,
-                        orbSize = if (messages.isEmpty()) 172.dp else 108.dp
-                    )
-                    AnimatedVisibility(visible = isListening && partialTranscript.isNotBlank()) {
-                        Surface(
-                            color = SignalEmerald.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, SignalEmerald.copy(alpha = 0.45f)),
-                            modifier = Modifier.padding(top = 8.dp)
-                        ) {
-                            Text(
-                                text = "“$partialTranscript”",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = SignalEmerald,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    // Prominent Real-Time Live Voice Call Button
-                    Surface(
-                        onClick = triggerLiveVoice,
-                        shape = CircleShape,
-                        color = Color.Transparent,
-                        border = BorderStroke(1.5.dp, Brush.horizontalGradient(listOf(SignalEmerald, ElectricCyan))),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(CircleShape)
-                            .background(Brush.horizontalGradient(listOf(SignalEmerald.copy(alpha = 0.22f), ElectricCyan.copy(alpha = 0.20f))))
-                            .testTag("start_live_voice_button")
+            // Avatar Hero Stage (collapses cleanly while typing so keyboard never covers chat)
+            if (!imeVisible) {
+                item {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PhoneInTalk,
-                                contentDescription = "Start Live Voice Chat",
-                                tint = SignalEmerald,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Start Live Voice Call",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = ElectricCyan,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    // Mood chips
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp)
-                    ) {
-                        items(SoulTone.entries) { tone ->
-                            val selected = soul.resolvedTone() == tone
+                        OmniOrbStage(
+                            avatarState = avatarState,
+                            orbSize = if (messages.isEmpty()) 172.dp else 112.dp,
+                            avatarClosedResId = selectedVoice.avatarClosedResId,
+                            avatarOpenResId = selectedVoice.avatarOpenResId,
+                            audioLevel = audioLevel
+                        )
+                        AnimatedVisibility(visible = isListening && partialTranscript.isNotBlank()) {
                             Surface(
-                                color = if (selected) ElectricCyan.copy(alpha = 0.18f) else SurfaceSlate,
-                                shape = CircleShape,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (selected) ElectricCyan else OutlineSubtle
-                                ),
-                                modifier = Modifier
-                                    .clickable {
-                                        viewModel.saveSoul(soul.copy(tone = tone.name))
-                                    }
-                                    .testTag("tone_chip_${tone.name.lowercase()}")
+                                color = SignalEmerald.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, SignalEmerald.copy(alpha = 0.45f)),
+                                modifier = Modifier.padding(top = 8.dp)
                             ) {
                                 Text(
-                                    text = tone.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) ElectricCyan else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                    text = "“$partialTranscript”",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = SignalEmerald,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                 )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // Prominent Real-Time Live Voice Call Button
+                        Surface(
+                            onClick = triggerLiveVoice,
+                            shape = CircleShape,
+                            color = Color.Transparent,
+                            border = BorderStroke(1.5.dp, Brush.horizontalGradient(listOf(SignalEmerald, ElectricCyan))),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(CircleShape)
+                                .background(Brush.horizontalGradient(listOf(SignalEmerald.copy(alpha = 0.22f), ElectricCyan.copy(alpha = 0.20f))))
+                                .testTag("start_live_voice_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PhoneInTalk,
+                                    contentDescription = "Start Live Voice Chat",
+                                    tint = SignalEmerald,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Start Live Voice Call",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = ElectricCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // 6 Distinct Voice & Avatar Persona Chips (Female ↔ Male avatar swap)
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp)
+                        ) {
+                            items(KAIRO_LIVE_VOICES, key = { it.id }) { voice ->
+                                val selected = selectedVoice.id == voice.id
+                                Surface(
+                                    onClick = {
+                                        viewModel.setSelectedVoice(voice)
+                                        onVoiceSelected(voice)
+                                    },
+                                    color = if (selected) PlasmaViolet.copy(alpha = 0.22f) else SurfaceSlate,
+                                    shape = CircleShape,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) ElectricCyan else OutlineSubtle
+                                    ),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("core_voice_chip_${voice.id.lowercase()}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Image(
+                                            painter = painterResource(id = voice.avatarResId),
+                                            contentDescription = voice.displayName,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                        )
+                                        Text(
+                                            text = voice.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (selected) ElectricCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        // Mood chips
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp)
+                        ) {
+                            items(SoulTone.entries) { tone ->
+                                val selected = soul.resolvedTone() == tone
+                                Surface(
+                                    color = if (selected) ElectricCyan.copy(alpha = 0.18f) else SurfaceSlate,
+                                    shape = CircleShape,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) ElectricCyan else OutlineSubtle
+                                    ),
+                                    modifier = Modifier
+                                        .heightIn(min = 40.dp)
+                                        .clickable {
+                                            viewModel.saveSoul(soul.copy(tone = tone.name))
+                                        }
+                                        .testTag("tone_chip_${tone.name.lowercase()}")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = tone.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (selected) ElectricCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

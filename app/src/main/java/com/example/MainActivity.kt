@@ -10,10 +10,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -53,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
@@ -63,10 +67,10 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.OmniRepository
 import com.example.data.configureAppCheck
 import com.example.device.OmniSpeechController
-import com.example.device.OmniTtsController
 import com.example.device.SirenAlertController
 import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.auth.signOutOmni
+import com.example.hub.CustomApiStore
 import com.example.hub.HubDeviceHelper
 import com.example.hub.HubLocalStore
 import com.example.hub.HubViewModel
@@ -82,6 +86,7 @@ import com.example.ui.theme.OmniTheme
 import com.example.ui.theme.SurfaceSlate
 import com.example.ui.theme.VoidObsidian
 import com.example.ui.viewmodel.OmniViewModel
+import com.example.voice.GeminiNeuralTtsEngine
 import com.example.voice.KairoLiveVoiceSession
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -158,11 +163,16 @@ private fun OmniWorkspace(
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
+    val apiStore = remember(context) { CustomApiStore(context.applicationContext) }
+
     val viewModel: OmniViewModel = viewModel(
         key = userId,
         factory = viewModelFactory {
             initializer {
-                OmniViewModel(repository = OmniRepository(context.applicationContext))
+                OmniViewModel(
+                    repository = OmniRepository(context.applicationContext),
+                    apiStore = apiStore
+                )
             }
         }
     )
@@ -190,10 +200,11 @@ private fun OmniWorkspace(
         }
     }
 
-    val ttsController = remember(context) {
-        OmniTtsController(
+    val neuralTts = remember(context) {
+        GeminiNeuralTtsEngine(
             context = context,
-            onSpeakingChanged = { speaking -> viewModel.setSpeaking(speaking) }
+            onSpeakingChanged = { speaking -> viewModel.setSpeaking(speaking) },
+            onAudioLevelChanged = { level -> viewModel.setAudioLevel(level) }
         )
     }
 
@@ -204,7 +215,7 @@ private fun OmniWorkspace(
             onResult = { finalText ->
                 partialTranscript = ""
                 viewModel.sendChatMessage(finalText, null) { reply ->
-                    ttsController.speak(reply)
+                    neuralTts.speak(reply, viewModel.selectedVoice.value)
                 }
             },
             onError = { err ->
@@ -244,10 +255,14 @@ private fun OmniWorkspace(
         }
     }
 
+    LaunchedEffect(Unit) {
+        liveVoiceSession.setVoice(viewModel.selectedVoice.value)
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             speechController.stop()
-            ttsController.release()
+            neuralTts.release()
             sirenController.stopSiren()
             liveVoiceSession.release()
         }
@@ -260,13 +275,14 @@ private fun OmniWorkspace(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
         val destinations = OmniDestination.entries
+        val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
         Scaffold(
             containerColor = VoidObsidian,
-            contentWindowInsets = WindowInsets.safeDrawing,
+            contentWindowInsets = WindowInsets.systemBars,
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
-                if (!useRail) {
+                if (!useRail && !imeVisible) {
                     NavigationBar(
                         containerColor = SurfaceSlate,
                         windowInsets = WindowInsets.navigationBars
@@ -301,6 +317,8 @@ private fun OmniWorkspace(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
+                    .imePadding()
             ) {
                 if (useRail) {
                     NavigationRail(
@@ -336,11 +354,12 @@ private fun OmniWorkspace(
                             viewModel = viewModel,
                             onStartVoiceCapture = { speechController.startListening() },
                             onStopVoiceCapture = { speechController.stop() },
-                            onSpeakText = { ttsController.speak(it) },
-                            onStopSpeaking = { ttsController.stop() },
+                            onSpeakText = { neuralTts.speak(it, viewModel.selectedVoice.value) },
+                            onStopSpeaking = { neuralTts.stop() },
                             onOpenLiveVoice = {
                                 speechController.stop()
-                                ttsController.stop()
+                                neuralTts.stop()
+                                liveVoiceSession.setVoice(viewModel.selectedVoice.value)
                                 showLiveVoice = true
                                 liveVoiceSession.start(
                                     systemPrompt = viewModel.buildLiveSystemPrompt(),
@@ -348,6 +367,9 @@ private fun OmniWorkspace(
                                 )
                             },
                             onOpenHub = { selectedTab = 4 },
+                            onVoiceSelected = { voice ->
+                                liveVoiceSession.setVoice(voice)
+                            },
                             partialTranscript = partialTranscript
                         )
 
@@ -363,7 +385,7 @@ private fun OmniWorkspace(
                                 sirenController.stopSiren()
                                 viewModel.setSirenActive(false)
                             },
-                            onSpeak = { ttsController.speak(it) }
+                            onSpeak = { neuralTts.speak(it, viewModel.selectedVoice.value) }
                         )
 
                         3 -> MemoryVaultScreen(
@@ -388,7 +410,7 @@ private fun OmniWorkspace(
                             },
                             onSignOut = {
                                 speechController.stop()
-                                ttsController.stop()
+                                neuralTts.stop()
                                 sirenController.stopSiren()
                                 liveVoiceSession.stop()
                                 showLiveVoice = false
@@ -403,7 +425,7 @@ private fun OmniWorkspace(
                             onAskCoreChat = { prompt ->
                                 selectedTab = 0
                                 viewModel.sendChatMessage(prompt, null) { reply ->
-                                    ttsController.speak(reply)
+                                    neuralTts.speak(reply, viewModel.selectedVoice.value)
                                 }
                             },
                             onShowMessage = { msg ->
@@ -427,6 +449,9 @@ private fun OmniWorkspace(
                 onClose = {
                     liveVoiceSession.stop()
                     showLiveVoice = false
+                },
+                onVoiceSelected = { voice ->
+                    viewModel.setSelectedVoice(voice)
                 }
             )
         }

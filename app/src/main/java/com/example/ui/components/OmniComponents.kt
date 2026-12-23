@@ -68,6 +68,9 @@ import kotlin.math.sin
 fun OmniOrbStage(
     avatarState: AvatarState,
     orbSize: Dp = 188.dp,
+    avatarClosedResId: Int = R.drawable.img_avatar_aanya,
+    avatarOpenResId: Int = R.drawable.img_avatar_aanya_open,
+    audioLevel: Float = 0f,
     modifier: Modifier = Modifier
 ) {
     val accentColor by animateColorAsState(
@@ -92,7 +95,7 @@ fun OmniOrbStage(
                 durationMillis = when (avatarState) {
                     AvatarState.THINKING, AvatarState.ALERT -> 2400
                     AvatarState.LISTENING, AvatarState.SPEAKING -> 4200
-                    else -> 9500
+                    else -> 11000
                 },
                 easing = LinearEasing
             )
@@ -100,17 +103,18 @@ fun OmniOrbStage(
         label = "orb_spin"
     )
     val pulse by transition.animateFloat(
-        initialValue = 0.96f,
+        initialValue = 0.97f,
         targetValue = when (avatarState) {
-            AvatarState.SPEAKING, AvatarState.LISTENING, AvatarState.ALERT -> 1.08f
-            else -> 1.02f
+            AvatarState.SPEAKING, AvatarState.LISTENING, AvatarState.ALERT -> 1.05f
+            else -> 1.015f
         },
         animationSpec = infiniteRepeatable(
             animation = tween(
                 durationMillis = when (avatarState) {
                     AvatarState.ALERT -> 480
-                    AvatarState.SPEAKING, AvatarState.LISTENING -> 900
-                    else -> 2200
+                    AvatarState.SPEAKING -> 620
+                    AvatarState.LISTENING -> 900
+                    else -> 2400
                 },
                 easing = FastOutSlowInEasing
             ),
@@ -121,67 +125,59 @@ fun OmniOrbStage(
     val wavePhase by transition.animateFloat(
         initialValue = 0f,
         targetValue = (2 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing)),
+        animationSpec = infiniteRepeatable(tween(880, easing = LinearEasing)),
         label = "wave_phase"
     )
+    val speakingBoost = if (avatarState == AvatarState.SPEAKING || avatarState == AvatarState.LISTENING) {
+        1f + (audioLevel.coerceIn(0f, 1f) * 0.08f)
+    } else 1f
 
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
-            modifier = Modifier.size(orbSize + 54.dp),
+            modifier = Modifier.size(orbSize + 44.dp),
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val center = Offset(size.width / 2f, size.height / 2f)
-                val baseRadius = size.minDimension / 2f - 10f
+                val baseRadius = size.minDimension / 2f - 8f
 
-                // Ambient radial glow
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(accentColor.copy(alpha = 0.24f), Color.Transparent),
+                        colors = listOf(accentColor.copy(alpha = 0.22f + audioLevel * 0.16f), Color.Transparent),
                         center = center,
-                        radius = baseRadius * 1.1f
+                        radius = baseRadius * (1.04f + audioLevel * 0.12f)
                     ),
-                    radius = baseRadius * 1.1f,
+                    radius = baseRadius * (1.04f + audioLevel * 0.12f),
                     center = center
                 )
 
-                // Outer segmented telemetry arc
                 drawArc(
-                    color = accentColor.copy(alpha = 0.72f),
+                    color = accentColor.copy(alpha = 0.78f),
                     startAngle = spin,
-                    sweepAngle = 110f,
+                    sweepAngle = 115f,
                     useCenter = false,
                     topLeft = Offset(center.x - baseRadius, center.y - baseRadius),
                     size = androidx.compose.ui.geometry.Size(baseRadius * 2, baseRadius * 2),
-                    style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
+                    style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
                 )
                 drawArc(
-                    color = PlasmaViolet.copy(alpha = 0.65f),
+                    color = PlasmaViolet.copy(alpha = 0.55f),
                     startAngle = spin + 180f,
-                    sweepAngle = 90f,
+                    sweepAngle = 85f,
                     useCenter = false,
                     topLeft = Offset(center.x - baseRadius, center.y - baseRadius),
                     size = androidx.compose.ui.geometry.Size(baseRadius * 2, baseRadius * 2),
-                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-                )
-
-                // Inner fine ring
-                val innerR = baseRadius - 10.dp.toPx()
-                drawCircle(
-                    color = accentColor.copy(alpha = 0.2f),
-                    radius = innerR,
-                    center = center,
-                    style = Stroke(width = 1.dp.toPx())
+                    style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
                 )
             }
 
             Box(
                 modifier = Modifier
                     .size(orbSize)
-                    .scale(pulse)
+                    .scale(pulse * speakingBoost)
                     .clip(CircleShape)
                     .border(
                         width = 2.dp,
@@ -191,41 +187,29 @@ fun OmniOrbStage(
                     .background(VoidObsidian),
                 contentAlignment = Alignment.Center
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_omni_avatar_core),
+                AnimatedTalkingAvatar(
+                    closedResId = avatarClosedResId,
+                    openResId = avatarOpenResId,
+                    isSpeaking = avatarState == AvatarState.SPEAKING,
+                    isListening = avatarState == AvatarState.LISTENING,
+                    audioLevel = audioLevel,
                     contentDescription = "Kairo AI Companion Avatar",
-                    contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
-                )
-                // Soft bottom vignette for seamless blend
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    Color.Transparent,
-                                    VoidObsidian.copy(alpha = 0.55f)
-                                )
-                            )
-                        )
                 )
             }
         }
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Live audio-reactive waveform + status pill
         Surface(
             color = accentColor.copy(alpha = 0.12f),
             shape = CircleShape,
-            border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f))
+            border = BorderStroke(1.dp, accentColor.copy(alpha = 0.42f))
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 if (avatarState == AvatarState.LISTENING ||
                     avatarState == AvatarState.SPEAKING ||
@@ -237,10 +221,10 @@ fun OmniOrbStage(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         for (i in 0 until 5) {
-                            val h = (6f + 10f * ((sin(wavePhase + i * 0.9f) + 1f) / 2f)).dp
+                            val h = (5f + 9f * ((sin(wavePhase + i * 0.9f) + 1f) / 2f)).dp
                             Box(
                                 modifier = Modifier
-                                    .width(3.dp)
+                                    .width(2.5.dp)
                                     .height(h)
                                     .clip(CircleShape)
                                     .background(accentColor)
@@ -250,14 +234,14 @@ fun OmniOrbStage(
                 } else {
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(6.dp)
                             .clip(CircleShape)
                             .background(accentColor)
                     )
                 }
                 Text(
                     text = avatarState.badge,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelSmall,
                     color = accentColor,
                     fontWeight = FontWeight.Bold
                 )

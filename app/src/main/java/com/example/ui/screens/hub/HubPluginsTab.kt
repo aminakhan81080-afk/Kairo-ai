@@ -94,7 +94,10 @@ fun HubPluginsTab(
     val avgLatency = if (usageEvents.isEmpty()) 0L else usageEvents.sumOf { it.latencyMs } / usageEvents.size
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        // 1. SMART MODEL ROUTER & USAGE LEDGER
+        // 1. CUSTOM AI APIs, BRIDGE URL+KEY, CLAUDE-STYLE CONNECTORS & SAFE VISION/CYBER CARDS
+        HubConnectorsAndApisSection(onAskCoreChat = onAskCoreChat)
+
+        // 2. SMART MODEL ROUTER & USAGE LEDGER
         GlassCard(borderColor = ElectricCyan.copy(alpha = 0.4f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Rounded.Router, contentDescription = "Model Router", tint = ElectricCyan, modifier = Modifier.size(20.dp))
@@ -140,46 +143,6 @@ fun HubPluginsTab(
             if (avgLatency > 0L) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Text("Average latency: ${avgLatency}ms • Built-in Firebase AI Logic", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-            }
-        }
-
-        // 2. WORKSPACE PLUGINS & INTEGRATIONS
-        GlassCard(borderColor = PlasmaViolet.copy(alpha = 0.4f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Rounded.Extension, contentDescription = "Workspace Plugins", tint = PlasmaViolet, modifier = Modifier.size(20.dp))
-                Text("Workspace Plugins", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
-            }
-            Text("Launch Gmail, Drive, Docs, Sheets, Calendar, GitHub, Notion, Slack & YouTube Studio.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-            Spacer(modifier = Modifier.height(10.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                WORKSPACE_PLUGINS.forEach { (name, target, subtitle) ->
-                    Surface(
-                        onClick = {
-                            val ok = runCatching {
-                                val intent = when {
-                                    target == "calendar://new" -> Intent(Intent.ACTION_INSERT).setData(CalendarContract.Events.CONTENT_URI)
-                                    target.startsWith("mailto:") -> Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:"))
-                                    else -> Intent(Intent.ACTION_VIEW, Uri.parse(target))
-                                }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                context.startActivity(intent)
-                            }.isSuccess
-                            viewModel.logAction("PLUGIN", if (ok) "Opened $name" else "$name unavailable", ok)
-                            if (!ok) Toast.makeText(context, "$name app unavailable", Toast.LENGTH_SHORT).show()
-                        },
-                        color = SurfaceElevated,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, OutlineSubtle),
-                        modifier = Modifier.testTag("plugin_${name.lowercase().replace(" ", "_")}")
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                            Text(name, style = MaterialTheme.typography.labelMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
-                            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
-                        }
-                    }
-                }
             }
         }
 

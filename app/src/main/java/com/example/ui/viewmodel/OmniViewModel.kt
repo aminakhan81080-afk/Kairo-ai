@@ -17,6 +17,10 @@ import com.example.data.OmniRepository
 import com.example.data.PilotActionLog
 import com.example.data.SoulProfile
 import com.example.data.ThreatScan
+import com.example.hub.CustomApiClient
+import com.example.hub.CustomApiStore
+import com.example.voice.KairoVoiceOption
+import com.example.voice.voiceOptionById
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.content
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -38,6 +42,7 @@ private const val TAG = "OmniViewModel"
 
 class OmniViewModel(
     private val repository: OmniRepository,
+    private val apiStore: CustomApiStore? = null,
     private val aiEngine: OmniAiEngine = OmniAiEngine()
 ) : ViewModel() {
 
@@ -81,6 +86,19 @@ class OmniViewModel(
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
+
+    private val _audioLevel = MutableStateFlow(0f)
+    val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
+
+    private val _selectedVoice = MutableStateFlow(
+        voiceOptionById(apiStore?.loadSelectedVoiceId() ?: "Aoede")
+    )
+    val selectedVoice: StateFlow<KairoVoiceOption> = _selectedVoice.asStateFlow()
+
+    private val _activeProviderName = MutableStateFlow(
+        apiStore?.activeProvider()?.name ?: "Gemini Core"
+    )
+    val activeProviderName: StateFlow<String> = _activeProviderName.asStateFlow()
 
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
@@ -166,7 +184,21 @@ class OmniViewModel(
 
     fun setSpeaking(active: Boolean) {
         _isSpeaking.value = active
+        if (!active) _audioLevel.value = 0f
         syncAvatarState()
+    }
+
+    fun setAudioLevel(level: Float) {
+        _audioLevel.value = level.coerceIn(0f, 1f)
+    }
+
+    fun setSelectedVoice(voice: KairoVoiceOption) {
+        _selectedVoice.value = voice
+        apiStore?.saveSelectedVoiceId(voice.id)
+    }
+
+    fun refreshActiveProvider() {
+        _activeProviderName.value = apiStore?.activeProvider()?.name ?: "Gemini Core"
     }
 
     fun setSirenActive(active: Boolean) {
@@ -221,20 +253,31 @@ class OmniViewModel(
             try {
                 val soul = currentSoul()
                 val memories = currentMemories()
-                val reply = aiEngine.streamChatReply(
-                    soul = soul,
-                    memories = memories,
-                    history = aiHistory.toList(),
-                    userPrompt = trimmed,
-                    image = image,
-                    onChunk = { accumulated ->
-                        _messages.value = _messages.value.map { msg ->
-                            if (msg.id == assistantMsgId) {
-                                msg.copy(text = accumulated, isStreaming = true)
-                            } else msg
+                val persona = _selectedVoice.value
+                val activeProvider = apiStore?.activeProvider()
+                if (activeProvider != null) {
+                    _activeProviderName.value = activeProvider.name
+                }
+                val reply = if (activeProvider != null && !activeProvider.isBuiltinGemini && image == null) {
+                    val sysPrompt = aiEngine.composeSystemPrompt(soul, memories, persona.personaPrompt)
+                    CustomApiClient.sendChat(activeProvider, sysPrompt, trimmed).getOrThrow()
+                } else {
+                    aiEngine.streamChatReply(
+                        soul = soul,
+                        memories = memories,
+                        history = aiHistory.toList(),
+                        userPrompt = trimmed,
+                        image = image,
+                        personaHint = persona.personaPrompt,
+                        onChunk = { accumulated ->
+                            _messages.value = _messages.value.map { msg ->
+                                if (msg.id == assistantMsgId) {
+                                    msg.copy(text = accumulated, isStreaming = true)
+                                } else msg
+                            }
                         }
-                    }
-                )
+                    )
+                }
                 if (reply.isNotBlank()) {
                     _messages.value = _messages.value.map { msg ->
                         if (msg.id == assistantMsgId) {
@@ -318,9 +361,11 @@ class OmniViewModel(
 
     fun buildLiveSystemPrompt(): String {
         val soul = currentSoul()
+        val persona = _selectedVoice.value
         val memories = currentMemories().take(8).joinToString("; ") { "${it.title}: ${it.content.take(90)}" }
         return buildString {
-            appendLine("You are ${soul.assistantName}, tone: ${soul.resolvedTone().label}, preferred language: ${soul.resolvedLanguage().label}.")
+            appendLine("You are ${persona.displayName} (inside ${soul.assistantName}), tone: ${soul.resolvedTone().label}, preferred language: ${soul.resolvedLanguage().label}.")
+            appendLine(persona.personaPrompt)
             appendLine(soul.systemPrompt)
             if (memories.isNotBlank()) {
                 appendLine("Known Vault facts: $memories")

@@ -5,9 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.accessibilityservice.AccessibilityService
 import android.os.Build
 import android.provider.Settings
-import android.view.accessibility.AccessibilityManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -62,6 +62,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.device.KairoAccessibilityService
+import com.example.device.KairoNotificationListenerService
 import com.example.hub.HubTab
 import com.example.hub.HubViewModel
 import com.example.ui.components.GlassCard
@@ -137,9 +140,14 @@ fun HubPermissionsCard(viewModel: HubViewModel) {
         runtime && NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
     val overlayOk = remember(refreshTick) { Settings.canDrawOverlays(context) }
-    val accessEnabled = remember(refreshTick) {
-        val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
-        am?.isEnabled == true
+    val accessConnected by KairoAccessibilityService.connected.collectAsStateWithLifecycle()
+    val notifConnected by KairoNotificationListenerService.connected.collectAsStateWithLifecycle()
+    val recentNotifs by KairoNotificationListenerService.recent.collectAsStateWithLifecycle()
+    val accessEnabled = remember(refreshTick, accessConnected) {
+        isKairoAccessibilityEnabled(context) || accessConnected
+    }
+    val notifListenerEnabled = remember(refreshTick, notifConnected) {
+        NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName) || notifConnected
     }
     val allRuntimeOk = micOk && camOk && locOk && notifOk
 
@@ -253,11 +261,83 @@ fun HubPermissionsCard(viewModel: HubViewModel) {
                 Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
             )
         }
-        PermStatusRow("Accessibility Settings", Icons.Rounded.AccessibilityNew, accessEnabled, "Settings") {
+        PermStatusRow("Accessibility Helper (Kairo)", Icons.Rounded.AccessibilityNew, accessEnabled, "Enable") {
             openSettingsSafe(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
-        PermStatusRow("Notification Access", Icons.Rounded.NotificationsActive, false, "Settings") {
+        if (accessEnabled) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    "Home" to AccessibilityService.GLOBAL_ACTION_HOME,
+                    "Back" to AccessibilityService.GLOBAL_ACTION_BACK,
+                    "Recents" to AccessibilityService.GLOBAL_ACTION_RECENTS,
+                    "Shade" to AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS
+                ).forEach { (label, action) ->
+                    OutlinedButton(
+                        onClick = {
+                            val ok = KairoAccessibilityService.performSafeAction(action)
+                            if (!ok) Toast.makeText(context, "Toggle Kairo Assistant Helper ON in Accessibility", Toast.LENGTH_SHORT).show()
+                        },
+                        border = BorderStroke(1.dp, SignalEmerald.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("a11y_action_${label.lowercase()}")
+                    ) {
+                        Text(label, style = MaterialTheme.typography.labelSmall, color = SignalEmerald, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+        PermStatusRow("Notification Digest (Kairo)", Icons.Rounded.NotificationsActive, notifListenerEnabled, "Enable") {
             openSettingsSafe(context, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        }
+        if (notifListenerEnabled) {
+            Surface(
+                color = SurfaceElevated,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Recent Alerts (Local Only)", style = MaterialTheme.typography.labelSmall, color = ElectricCyan, fontWeight = FontWeight.Bold)
+                        if (recentNotifs.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = { KairoNotificationListenerService.clearDigest() },
+                                border = BorderStroke(1.dp, OutlineSubtle),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Clear", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            }
+                        }
+                    }
+                    if (recentNotifs.isEmpty()) {
+                        Text("Connected — waiting for new notifications.", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    } else {
+                        recentNotifs.take(4).forEach { n ->
+                            Text(
+                                text = "• ${n.title}: ${n.text.take(65)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextPrimary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
         }
         PermStatusRow("Default Assistant / Voice", Icons.Rounded.RecordVoiceOver, false, "Settings") {
             openSettingsSafe(context, Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
@@ -276,7 +356,7 @@ fun HubPermissionsCard(viewModel: HubViewModel) {
         }
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "Storage & media use Android's safe Photo/File Pickers. Background Accessibility/Overlay/Call services are omitted from the manifest for Google Play policy compliance.",
+            text = "Kairo Assistant Helper & Notification Digest are now registered inside Android Settings (opt-in, local-only, no password reading). Photos & files use Android's safe Photo/Document Pickers.",
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary
         )
@@ -312,6 +392,16 @@ private fun PermStatusRow(
             Icon(Icons.Rounded.OpenInNew, contentDescription = "Open $label", tint = TextSecondary, modifier = Modifier.size(14.dp))
         }
     }
+}
+
+private fun isKairoAccessibilityEnabled(context: Context): Boolean {
+    return runCatching {
+        val enabled = Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ).orEmpty()
+        enabled.contains("${context.packageName}/", ignoreCase = true)
+    }.getOrDefault(false)
 }
 
 private fun hasPerm(context: Context, permission: String): Boolean =
