@@ -78,6 +78,12 @@ test("Owner can CRUD Soul profile and invalid payloads fail", async () => {
       updatedAt: new Date(Date.now() - 500),
     })
   );
+  await assertSucceeds(
+    soulRef.update({
+      tone: "CARING",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
 
   // Cross-user denied
   await assertFails(bob.collection("users").doc(ALICE_UID).collection("soul").doc("active").get());

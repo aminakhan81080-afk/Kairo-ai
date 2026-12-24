@@ -19,8 +19,9 @@ import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.util.Base64
 import android.util.Log
+import com.example.device.OmniSpeechController
+import com.example.hub.ApiProviderConfig
 import com.example.hub.CustomApiClient
 import com.example.hub.CustomApiStore
 import com.example.hub.VoiceEngineMode
@@ -66,21 +67,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okio.ByteString
-import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -123,15 +116,20 @@ enum class LiveVoiceState(val badge: String) {
 @OptIn(PublicPreviewAPI::class)
 class KairoLiveVoiceSession(
     private val context: Context,
-    private val apiStore: CustomApiStore? = null
+    private val apiStore: CustomApiStore? = null,
+    private val ttsEngine: GeminiNeuralTtsEngine? = null
 ) {
     private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val wsClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
-        .build()
+    private val universalHistory = ArrayDeque<Pair<String, String>>()
+    private val isUniversalActive = AtomicBoolean(false)
+    private val isUniversalTurnBusy = AtomicBoolean(false)
+    private var universalSpeech: OmniSpeechController? = null
+    private var universalConfig: ApiProviderConfig? = null
+    private var universalSystemPrompt: String = ""
+    private var universalVoice: KairoVoiceOption = KAIRO_LIVE_VOICES.first()
+    private var universalActiveGen: Long = 0L
 
     private val _state = MutableStateFlow(LiveVoiceState.IDLE)
     val state: StateFlow<LiveVoiceState> = _state.asStateFlow()
@@ -186,8 +184,8 @@ class KairoLiveVoiceSession(
     private val goAwayRequested = AtomicBoolean(false)
 
     @Volatile private var activeJob: Job? = null
+    @Volatile private var universalTurnJob: Job? = null
     @Volatile private var liveSession: LiveSession? = null
-    @Volatile private var universalWs: WebSocket? = null
     @Volatile private var audioRecord: AudioRecord? = null
     @Volatile private var audioTrack: AudioTrack? = null
     @Volatile private var playbackChannel: Channel<Pair<Long, ByteArray>>? = null
@@ -236,8 +234,12 @@ class KairoLiveVoiceSession(
         _muted.value = next
         if (next && _state.value == LiveVoiceState.LISTENING) {
             _state.value = LiveVoiceState.MUTED
+            if (isUniversalActive.get()) stopUniversalListening()
         } else if (!next && _state.value == LiveVoiceState.MUTED) {
             _state.value = LiveVoiceState.LISTENING
+            if (isUniversalActive.get() && !isUniversalTurnBusy.get()) {
+                scheduleUniversalListening(universalActiveGen, 150L)
+            }
         }
     }
 
@@ -434,221 +436,187 @@ class KairoLiveVoiceSession(
     ) {
         val bridgeConfig = apiStore?.universalBridgeConfig()
             ?: throw IllegalStateException("Universal AI Bridge URL missing. Set it in Hub → AI APIs or switch to Gemini Voice.")
-        val wsUrl = CustomApiClient.buildUniversalLiveVoiceWsUrl(bridgeConfig)
-            ?: throw IllegalStateException("Universal AI Bridge URL must start with https:// (Hub → AI APIs).")
-
-        val opened = CompletableDeferred<Unit>()
-        val closed = CompletableDeferred<Unit>()
-        val queue = Channel<Pair<Long, ByteArray>>(capacity = 128)
-        val userTurn = StringBuilder()
-        val aiTurn = StringBuilder()
-
-        val rb = Request.Builder().url(wsUrl)
-        val key = bridgeConfig.apiKey.trim()
-        if (key.isNotBlank()) {
-            rb.addHeader("Authorization", "Bearer $key")
-            rb.addHeader("x-api-key", key)
+        val base = bridgeConfig.baseUrl.trim()
+        if (!base.startsWith("https://")) {
+            throw IllegalStateException("Universal AI Bridge URL must start with https:// (Hub → AI APIs).")
         }
 
-        val listener = object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (isStale(myGen)) {
-                    runCatching { webSocket.close(1000, "stale") }
-                    return
-                }
-                val setupPayload = JSONObject().apply {
-                    put("type", "setup")
-                    put("voice", voice.id)
-                    put("gender", if (voice.gender == VoiceGender.FEMALE) "female" else "male")
-                    put("systemPrompt", mergedPrompt)
-                    put("sampleRate", MIC_SAMPLE_RATE)
-                    put("outputSampleRate", PLAYBACK_SAMPLE_RATE)
-                    put("model", bridgeConfig.model.ifBlank { "auto" })
-                }
-                webSocket.send(setupPayload.toString())
-                opened.complete(Unit)
-            }
-
-            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                if (isStale(myGen)) return
-                enqueueUniversalAudio(bytes.toByteArray(), queue)
-            }
-
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                if (isStale(myGen)) return
-                runCatching {
-                    val obj = JSONObject(text)
-                    val err = obj.optString("error").ifBlank { obj.optString("errorMessage") }
-                    if (err.isNotBlank()) {
-                        _errorMessage.value = err
-                        _statusBadge.value = "Universal AI Live Error"
-                        _state.value = LiveVoiceState.ERROR
-                        if (!opened.isCompleted) opened.completeExceptionally(IllegalStateException(err))
-                        closed.complete(Unit)
-                        return
-                    }
-                    val type = obj.optString("type").lowercase()
-                    if (type == "interrupted" || obj.optBoolean("interrupted", false)) {
-                        val now = System.currentTimeMillis()
-                        val speakerEchoProtected = !externalHeadsetConnected &&
-                            (isActivelyPlayingAudio.get() || now < tailEchoGuardUntilMs.get())
-                        if (!speakerEchoProtected) {
-                            flushPlayback()
-                            _state.value = if (isMutedFlag.get()) LiveVoiceState.MUTED else LiveVoiceState.LISTENING
-                        }
-                    }
-                    val uChunk = obj.optString("userTranscript")
-                        .ifBlank { obj.optString("inputTranscript") }
-                        .ifBlank { obj.optString("input_transcription") }
-                    if (uChunk.isNotBlank()) {
-                        if (uChunk.length > userTurn.length && uChunk.startsWith(userTurn.toString())) {
-                            userTurn.clear()
-                        }
-                        userTurn.append(uChunk)
-                        _userTranscript.value = userTurn.toString().trim()
-                    }
-                    val aChunk = obj.optString("aiTranscript")
-                        .ifBlank { obj.optString("outputTranscript") }
-                        .ifBlank { obj.optString("output_transcription") }
-                        .ifBlank { obj.optString("transcript") }
-                        .ifBlank { obj.optString("text") }
-                    if (aChunk.isNotBlank() && type != "user_transcript") {
-                        if (aChunk.length > aiTurn.length && aChunk.startsWith(aiTurn.toString())) {
-                            aiTurn.clear()
-                        }
-                        aiTurn.append(aChunk)
-                        _aiTranscript.value = aiTurn.toString().trim()
-                    }
-                    val audioB64 = obj.optString("audio")
-                        .ifBlank { obj.optString("audioBase64") }
-                        .ifBlank { obj.optString("pcm") }
-                        .ifBlank { obj.optString("data").takeIf { type.contains("audio") }.orEmpty() }
-                    if (audioB64.isNotBlank()) {
-                        val clean = audioB64.substringAfter("base64,", audioB64)
-                        val pcm = Base64.decode(clean, Base64.DEFAULT)
-                        if (pcm.isNotEmpty()) enqueueUniversalAudio(pcm, queue)
-                    }
-                    if (type == "tool_call" || obj.has("toolCall")) {
-                        val toolObj = obj.optJSONObject("toolCall") ?: obj
-                        val name = toolObj.optString("name")
-                        val callId = toolObj.optString("id", "u_call")
-                        val cmd = toolObj.optJSONObject("args")?.optString("command")
-                            ?: toolObj.optString("command")
-                        if (name == "run_device_action" && cmd.isNotBlank()) {
-                            sessionScope.launch {
-                                _state.value = LiveVoiceState.RUNNING_TOOL
-                                _statusBadge.value = "Running: ${cmd.take(24)}"
-                                val res = runCatching { onExecuteDeviceCommand?.invoke(cmd) }
-                                    .getOrElse { "Action failed: ${it.message}" } ?: "Done."
-                                val reply = JSONObject().apply {
-                                    put("type", "tool_response")
-                                    put("id", callId)
-                                    put("name", name)
-                                    put("result", res)
-                                }
-                                webSocket.send(reply.toString())
-                                if (!isStale(myGen)) {
-                                    _statusBadge.value = "Universal AI • ${voice.label}"
-                                    _state.value = if (isMutedFlag.get()) LiveVoiceState.MUTED else LiveVoiceState.LISTENING
-                                }
-                            }
-                        }
-                    }
-                    if (type == "turn_complete" || obj.optBoolean("turnComplete", false)) {
-                        val hasAudioLeft = queuedAudioChunks.get() > 0 ||
-                            System.currentTimeMillis() < expectedDrainFinishMs.get()
-                        if (hasAudioLeft) {
-                            turnCompletePendingDrain.set(true)
-                        } else {
-                            turnCompletePendingDrain.set(false)
-                            isActivelyPlayingAudio.set(false)
-                            isModelSpeaking.set(false)
-                            _state.value = if (isMutedFlag.get()) LiveVoiceState.MUTED else LiveVoiceState.LISTENING
-                        }
-                        val u = userTurn.toString().trim()
-                        val a = aiTurn.toString().trim()
-                        if (u.isNotBlank() || a.isNotBlank()) {
-                            onTurnCompleted?.invoke(u, a)
-                        }
-                        userTurn.clear()
-                        aiTurn.clear()
-                    }
-                }.onFailure { err ->
-                    Log.w(TAG, "Universal WS message parse warning: ${err.message}")
-                }
-            }
-
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                val hint = if (response != null && response.code == 404) {
-                    "Universal AI Bridge does not expose /api/live-voice yet (HTTP 404). Switch to Gemini Voice above."
-                } else {
-                    t.localizedMessage ?: "Universal AI Live connection failed."
-                }
-                if (!opened.isCompleted) {
-                    opened.completeExceptionally(IllegalStateException(hint))
-                } else if (!isStale(myGen)) {
-                    _errorMessage.value = hint
-                    _statusBadge.value = "Universal AI Live Error"
-                    _state.value = LiveVoiceState.ERROR
-                }
-                closed.complete(Unit)
-            }
-
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                closed.complete(Unit)
-            }
+        universalConfig = bridgeConfig
+        universalSystemPrompt = buildString {
+            appendLine(mergedPrompt)
+            appendLine()
+            appendLine("LIVE CALL ACTION TAG: If the user asks to perform a real Android phone action (WhatsApp message, call, open app, alarm, flashlight, read screen, scroll, tap, youtube, maps), reply naturally in 1 short sentence AND append [[ACTION: <short command>]] at the very end.")
+            appendLine("Keep every spoken reply concise (1-2 natural sentences max, zero markdown).")
         }
+        universalVoice = voice
+        universalActiveGen = myGen
+        universalHistory.clear()
+        isUniversalTurnBusy.set(false)
+        isUniversalActive.set(true)
 
-        val ws = wsClient.newWebSocket(rb.build(), listener)
-        universalWs = ws
-        withTimeout(LIVE_CONNECT_TIMEOUT_MS) { opened.await() }
-        if (isStale(myGen)) {
-            runCatching { ws.close(1000, "stale") }
-            return
+        withContext(Dispatchers.Main) {
+            universalSpeech?.stop()
+            universalSpeech = OmniSpeechController(
+                context = context,
+                onPartial = { partial ->
+                    if (!isStale(myGen) && isUniversalActive.get() && !isUniversalTurnBusy.get()) {
+                        _userTranscript.value = partial
+                        _audioLevel.value = 0.48f
+                    }
+                },
+                onResult = { finalText ->
+                    if (!isStale(myGen) && isUniversalActive.get() && finalText.isNotBlank()) {
+                        submitUniversalTurn(myGen, finalText)
+                    }
+                },
+                onError = { _ ->
+                    if (!isStale(myGen) && isUniversalActive.get() && !isMutedFlag.get() && !isUniversalTurnBusy.get()) {
+                        scheduleUniversalListening(myGen, 450L)
+                    }
+                },
+                onListeningChanged = { listening ->
+                    if (!isStale(myGen) && isUniversalActive.get() && !isUniversalTurnBusy.get()) {
+                        _audioLevel.value = if (listening) 0.22f else 0.08f
+                    }
+                }
+            )
         }
 
         _statusBadge.value = "Universal AI • ${voice.label}"
         _state.value = if (isMutedFlag.get()) LiveVoiceState.MUTED else LiveVoiceState.LISTENING
         _audioLevel.value = 0.14f
-
-        configureAudioRouting()
-        playbackChannel = queue
-        val scope = kotlinx.coroutines.coroutineScope {
-            val playbackJob = launch(Dispatchers.IO) { runPlaybackLoop(myGen, queue) }
-            val captureJob = launch(Dispatchers.IO) {
-                runMicCaptureLoopInternal(
-                    myGen = myGen,
-                    isOpen = { !closed.isCompleted },
-                    sendAudio = { pcm ->
-                        val b64 = Base64.encodeToString(pcm, Base64.NO_WRAP)
-                        val msg = JSONObject().apply {
-                            put("type", "audio")
-                            put("mimeType", "audio/pcm;rate=$MIC_SAMPLE_RATE")
-                            put("data", b64)
-                        }
-                        ws.send(msg.toString())
-                    }
-                )
-            }
-            closed.await()
-            captureJob.cancel()
-            playbackJob.cancel()
+        if (!isMutedFlag.get()) {
+            scheduleUniversalListening(myGen, 220L)
         }
-        @Suppress("UNUSED_EXPRESSION")
-        scope
+
+        // Keep coroutine alive cleanly without burning CPU or uploading 25Hz raw PCM
+        try {
+            while (currentCoroutineContext().isActive && !isStale(myGen) && isUniversalActive.get()) {
+                delay(400L)
+            }
+        } finally {
+            isUniversalActive.set(false)
+            stopUniversalListening()
+            universalTurnJob?.cancel()
+            universalTurnJob = null
+        }
     }
 
-    private fun enqueueUniversalAudio(pcm: ByteArray, queue: Channel<Pair<Long, ByteArray>>) {
-        turnCompletePendingDrain.set(false)
-        if (!isModelSpeaking.getAndSet(true)) {
-            _state.value = LiveVoiceState.SPEAKING
-            if (!externalHeadsetConnected) {
-                _echoGuardActive.value = true
+    private fun scheduleUniversalListening(myGen: Long, delayMs: Long) {
+        mainHandler.postDelayed({
+            if (isStale(myGen) || !isUniversalActive.get() || isMutedFlag.get() || isUniversalTurnBusy.get()) {
+                return@postDelayed
             }
+            _state.value = LiveVoiceState.LISTENING
+            universalSpeech?.startListening("hi-IN")
+        }, delayMs)
+    }
+
+    private fun stopUniversalListening() {
+        mainHandler.post {
+            runCatching { universalSpeech?.stop() }
         }
-        val epoch = playbackEpoch.get()
-        if (queue.trySend(epoch to pcm).isSuccess) {
-            queuedAudioChunks.incrementAndGet()
+    }
+
+    private fun submitUniversalTurn(myGen: Long, userText: String) {
+        val cfg = universalConfig ?: return
+        val clean = userText.trim()
+        if (clean.isBlank()) return
+
+        stopUniversalListening()
+        universalTurnJob?.cancel()
+        ttsEngine?.stop()
+        isUniversalTurnBusy.set(true)
+        _userTranscript.value = clean
+        _aiTranscript.value = ""
+        _state.value = LiveVoiceState.RUNNING_TOOL
+        _statusBadge.value = "Universal AI thinking..."
+        _audioLevel.value = 0.18f
+
+        universalTurnJob = sessionScope.launch {
+            try {
+                val promptWithHistory = buildString {
+                    if (universalHistory.isNotEmpty()) {
+                        appendLine("Recent conversation:")
+                        universalHistory.takeLast(5).forEach { (u, a) ->
+                            appendLine("User: $u")
+                            appendLine("Kairo: $a")
+                        }
+                        appendLine()
+                    }
+                    append("User: $clean")
+                }
+
+                val result = CustomApiClient.sendChat(
+                    config = cfg,
+                    systemPrompt = universalSystemPrompt,
+                    userPrompt = promptWithHistory,
+                    store = apiStore
+                )
+                if (isStale(myGen) || !isUniversalActive.get()) return@launch
+
+                val rawReply = result.getOrElse { ex ->
+                    val errText = ex.localizedMessage ?: "Universal AI request failed."
+                    _errorMessage.value = errText
+                    _statusBadge.value = "Universal AI Error"
+                    _state.value = LiveVoiceState.ERROR
+                    return@launch
+                }
+
+                // Extract optional [[ACTION: ...]] tag if Universal AI requested a phone action
+                val actionMatch = Regex("\\[\\[ACTION:\\s*(.+?)\\]\\]", RegexOption.IGNORE_CASE).find(rawReply)
+                var replyToSpeak = rawReply
+                    .replace(Regex("\\[\\[ACTION:\\s*.+?\\]\\]", RegexOption.IGNORE_CASE), "")
+                    .trim()
+
+                if (actionMatch != null) {
+                    val cmd = actionMatch.groupValues[1].trim()
+                    if (cmd.isNotBlank()) {
+                        _statusBadge.value = "Running: ${cmd.take(24)}"
+                        val actionOutcome = runCatching { onExecuteDeviceCommand?.invoke(cmd) }
+                            .getOrElse { "Action failed: ${it.message}" }
+                        if (replyToSpeak.isBlank() && !actionOutcome.isNullOrBlank()) {
+                            replyToSpeak = actionOutcome.substringBefore(':').take(120)
+                        }
+                    }
+                }
+                if (replyToSpeak.isBlank()) replyToSpeak = "Ji boss, samajh gaya."
+
+                _aiTranscript.value = replyToSpeak
+                universalHistory.addLast(clean to replyToSpeak)
+                while (universalHistory.size > 6) universalHistory.removeFirst()
+                onTurnCompleted?.invoke(clean, replyToSpeak)
+
+                _state.value = LiveVoiceState.SPEAKING
+                _statusBadge.value = "Universal AI • ${universalVoice.label}"
+                isModelSpeaking.set(true)
+                if (ttsEngine != null) {
+                    ttsEngine.speakAndAwait(
+                        rawText = replyToSpeak,
+                        persona = universalVoice,
+                        preferredEngine = VoiceEngineMode.UNIVERSAL_AI
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isStale(myGen)) {
+                    _errorMessage.value = e.localizedMessage ?: "Universal AI voice error."
+                    _statusBadge.value = "Universal AI Error"
+                    _state.value = LiveVoiceState.ERROR
+                }
+            } finally {
+                isModelSpeaking.set(false)
+                isUniversalTurnBusy.set(false)
+                if (!isStale(myGen) && isUniversalActive.get() && _state.value != LiveVoiceState.ERROR) {
+                    _statusBadge.value = "Universal AI • ${universalVoice.label}"
+                    _state.value = if (isMutedFlag.get()) LiveVoiceState.MUTED else LiveVoiceState.LISTENING
+                    _audioLevel.value = 0.12f
+                    if (!isMutedFlag.get()) {
+                        scheduleUniversalListening(myGen, 300L)
+                    }
+                }
+            }
         }
     }
 
@@ -1102,17 +1070,8 @@ class KairoLiveVoiceSession(
     fun sendTextPrompt(text: String) {
         val clean = text.trim()
         if (clean.isBlank()) return
-        val ws = universalWs
-        if (ws != null) {
-            sessionScope.launch {
-                _userTranscript.value = clean
-                val payload = JSONObject().apply {
-                    put("type", "text")
-                    put("text", clean)
-                    put("turnComplete", true)
-                }
-                runCatching { ws.send(payload.toString()) }
-            }
+        if (isUniversalActive.get()) {
+            submitUniversalTurn(universalActiveGen, clean)
             return
         }
         val active = liveSession ?: return
@@ -1124,23 +1083,8 @@ class KairoLiveVoiceSession(
     }
 
     fun sendVisionBitmap(bitmap: Bitmap, prompt: String = "Describe what you see clearly in 2-3 short lines.") {
-        val ws = universalWs
-        if (ws != null) {
-            sessionScope.launch {
-                val scaled = scaleBitmap(bitmap, 768)
-                val baos = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, 78, baos)
-                val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-                _userTranscript.value = "Shared a photo"
-                val payload = JSONObject().apply {
-                    put("type", "image")
-                    put("mimeType", "image/jpeg")
-                    put("data", b64)
-                    put("prompt", prompt)
-                    put("turnComplete", true)
-                }
-                runCatching { ws.send(payload.toString()) }
-            }
+        if (isUniversalActive.get()) {
+            submitUniversalTurn(universalActiveGen, "I shared a photo. Please respond briefly and helpfully.")
             return
         }
         val active = liveSession ?: return
@@ -1168,6 +1112,19 @@ class KairoLiveVoiceSession(
      * while keeping speakerphone echo guard enabled to stop accidental self-interruption.
      */
     fun forceInterruptAndListen() {
+        if (isUniversalActive.get()) {
+            universalTurnJob?.cancel()
+            ttsEngine?.stop()
+            isModelSpeaking.set(false)
+            isUniversalTurnBusy.set(false)
+            _echoGuardActive.value = false
+            _state.value = if (isMutedFlag.get()) LiveVoiceState.MUTED else LiveVoiceState.LISTENING
+            _audioLevel.value = 0.14f
+            if (!isMutedFlag.get()) {
+                scheduleUniversalListening(universalActiveGen, 180L)
+            }
+            return
+        }
         flushPlayback()
         _echoGuardActive.value = false
         _state.value = if (isMutedFlag.get()) LiveVoiceState.MUTED else LiveVoiceState.LISTENING
@@ -1221,11 +1178,12 @@ class KairoLiveVoiceSession(
     }
 
     private fun cleanupLiveConnectionOnly() {
-        val ws = universalWs
-        universalWs = null
-        if (ws != null) {
-            runCatching { ws.close(1000, "closed") }
-        }
+        isUniversalActive.set(false)
+        isUniversalTurnBusy.set(false)
+        universalTurnJob?.cancel()
+        universalTurnJob = null
+        stopUniversalListening()
+        ttsEngine?.stop()
         val s = liveSession
         liveSession = null
         if (s != null) {

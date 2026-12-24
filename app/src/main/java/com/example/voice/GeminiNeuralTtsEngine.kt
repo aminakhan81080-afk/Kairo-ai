@@ -29,8 +29,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.CompletableDeferred
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.math.sqrt
@@ -65,6 +67,7 @@ class GeminiNeuralTtsEngine(
 
     private var sysTts: TextToSpeech? = null
     private var sysReady = false
+    private val utteranceWaiters = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
 
     init {
         sysTts = TextToSpeech(appContext) { status ->
@@ -78,12 +81,14 @@ class GeminiNeuralTtsEngine(
                     }
 
                     override fun onDone(utteranceId: String?) {
+                        utteranceId?.let { utteranceWaiters.remove(it)?.complete(Unit) }
                         onSpeakingChanged(false)
                         onAudioLevelChanged(0f)
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
+                        utteranceId?.let { utteranceWaiters.remove(it)?.complete(Unit) }
                         onSpeakingChanged(false)
                         onAudioLevelChanged(0f)
                     }
@@ -93,51 +98,75 @@ class GeminiNeuralTtsEngine(
     }
 
     fun speak(rawText: String, persona: KairoVoiceOption) {
-        val cleaned = rawText
+        val cleaned = cleanSpeechText(rawText)
+        if (cleaned.isBlank()) return
+        stop()
+        val myEpoch = epoch.incrementAndGet()
+        playJob = scope.launch {
+            playSpeechPipeline(myEpoch, cleaned, persona, preferredEngine = null, awaitFallback = false)
+        }
+    }
+
+    suspend fun speakAndAwait(
+        rawText: String,
+        persona: KairoVoiceOption,
+        preferredEngine: VoiceEngineMode? = null
+    ) {
+        val cleaned = cleanSpeechText(rawText)
+        if (cleaned.isBlank()) return
+        stop()
+        val myEpoch = epoch.incrementAndGet()
+        playSpeechPipeline(myEpoch, cleaned, persona, preferredEngine = preferredEngine, awaitFallback = true)
+    }
+
+    private fun cleanSpeechText(rawText: String): String =
+        rawText
             .replace(Regex("[*#`_~>]+"), "")
             .replace(Regex("\\s+"), " ")
             .trim()
             .take(550)
-        if (cleaned.isBlank()) return
 
-        stop()
-        val myEpoch = epoch.incrementAndGet()
-        playJob = scope.launch {
-            onSpeakingChanged(true)
-            onAudioLevelChanged(0.22f)
+    private suspend fun playSpeechPipeline(
+        myEpoch: Long,
+        cleaned: String,
+        persona: KairoVoiceOption,
+        preferredEngine: VoiceEngineMode?,
+        awaitFallback: Boolean
+    ) {
+        onSpeakingChanged(true)
+        onAudioLevelChanged(0.22f)
 
-            val preferred = apiStore?.loadVoiceEngineMode() ?: VoiceEngineMode.GEMINI
-            val order = if (preferred == VoiceEngineMode.UNIVERSAL_AI) {
-                listOf(VoiceEngineMode.UNIVERSAL_AI, VoiceEngineMode.GEMINI)
-            } else {
-                listOf(VoiceEngineMode.GEMINI, VoiceEngineMode.UNIVERSAL_AI)
-            }
+        val preferred = preferredEngine ?: apiStore?.loadVoiceEngineMode() ?: VoiceEngineMode.GEMINI
+        val order = if (preferred == VoiceEngineMode.UNIVERSAL_AI) {
+            listOf(VoiceEngineMode.UNIVERSAL_AI, VoiceEngineMode.GEMINI)
+        } else {
+            listOf(VoiceEngineMode.GEMINI, VoiceEngineMode.UNIVERSAL_AI)
+        }
 
-            var playedNeural = false
-            for (engine in order) {
-                if (epoch.get() != myEpoch) return@launch
-                playedNeural = try {
-                    when (engine) {
-                        VoiceEngineMode.UNIVERSAL_AI -> tryPlayUniversalAiTts(myEpoch, cleaned, persona)
-                        VoiceEngineMode.GEMINI -> tryPlayGeminiTts(myEpoch, cleaned, persona)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.w(TTS_TAG, "$engine TTS unavailable: ${e.message}")
-                    false
+        var playedNeural = false
+        for (engine in order) {
+            if (epoch.get() != myEpoch) return
+            playedNeural = try {
+                when (engine) {
+                    VoiceEngineMode.UNIVERSAL_AI -> tryPlayUniversalAiTts(myEpoch, cleaned, persona)
+                    VoiceEngineMode.GEMINI -> tryPlayGeminiTts(myEpoch, cleaned, persona)
                 }
-                if (playedNeural) break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TTS_TAG, "$engine TTS unavailable: ${e.message}")
+                false
             }
+            if (playedNeural) break
+        }
 
-            if (epoch.get() != myEpoch) return@launch
-            if (playedNeural) {
-                onSpeakingChanged(false)
-                onAudioLevelChanged(0f)
-            } else {
-                Log.w(TTS_TAG, "Both neural engines unavailable; using tuned device fallback.")
-                speakWithTunedFallback(cleaned, persona)
-            }
+        if (epoch.get() != myEpoch) return
+        if (playedNeural) {
+            onSpeakingChanged(false)
+            onAudioLevelChanged(0f)
+        } else {
+            Log.w(TTS_TAG, "Both neural engines unavailable; using tuned device fallback.")
+            speakWithTunedFallback(cleaned, persona, awaitFallback)
         }
     }
 
@@ -339,7 +368,11 @@ class GeminiNeuralTtsEngine(
         }
     }
 
-    private fun speakWithTunedFallback(text: String, persona: KairoVoiceOption) {
+    private suspend fun speakWithTunedFallback(
+        text: String,
+        persona: KairoVoiceOption,
+        awaitDone: Boolean
+    ) {
         val tts = sysTts
         if (!sysReady || tts == null) {
             onSpeakingChanged(false)
@@ -358,13 +391,27 @@ class GeminiNeuralTtsEngine(
         }
         tts.setPitch(persona.ttsPitch)
         tts.setSpeechRate(persona.ttsRate)
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "kairo_${System.currentTimeMillis()}")
+        val uttId = "kairo_${System.currentTimeMillis()}"
+        if (awaitDone) {
+            val waiter = CompletableDeferred<Unit>()
+            utteranceWaiters[uttId] = waiter
+            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, uttId)
+            try {
+                withTimeout(25_000L) { waiter.await() }
+            } catch (_: Exception) {
+                utteranceWaiters.remove(uttId)
+            }
+        } else {
+            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, uttId)
+        }
     }
 
     fun stop() {
         epoch.incrementAndGet()
         playJob?.cancel()
         playJob = null
+        utteranceWaiters.values.forEach { it.complete(Unit) }
+        utteranceWaiters.clear()
         activePlayer?.let { mp ->
             runCatching {
                 if (mp.isPlaying) mp.stop()

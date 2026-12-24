@@ -32,7 +32,7 @@ service cloud.firestore {
 
     function isValidSoulProfile(data) {
       return data.assistantName is string && data.assistantName.size() >= 1 && data.assistantName.size() <= 40 &&
-             data.tone is string && data.tone in ['WARM', 'TACTICAL', 'HYPE', 'CALM'] &&
+             data.tone is string && data.tone in ['WARM', 'CARING', 'TACTICAL', 'HYPE', 'CALM'] &&
              data.language is string && data.language in ['HINGLISH', 'ENGLISH', 'HINDI', 'BILINGUAL'] &&
              data.systemPrompt is string && data.systemPrompt.size() <= 1500 &&
              data.voiceEnabled is bool &&

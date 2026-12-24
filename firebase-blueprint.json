@@ -6,7 +6,7 @@
       "type": "object",
       "properties": {
         "assistantName": { "type": "string", "description": "Display name of the AI companion." },
-        "tone": { "type": "string", "enum": ["WARM", "TACTICAL", "HYPE", "CALM"] },
+        "tone": { "type": "string", "enum": ["WARM", "CARING", "TACTICAL", "HYPE", "CALM"] },
         "language": { "type": "string", "enum": ["HINGLISH", "ENGLISH", "HINDI", "BILINGUAL"] },
         "systemPrompt": { "type": "string", "description": "Custom persona instructions injected into Gemini." },
         "voiceEnabled": { "type": "boolean", "description": "Whether TTS speaks AI replies aloud." },

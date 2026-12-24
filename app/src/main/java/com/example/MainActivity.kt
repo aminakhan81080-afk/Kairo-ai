@@ -333,8 +333,8 @@ private fun OmniWorkspace(
         viewModel.universalTaskPlanner = universalTaskRunner
     }
 
-    val liveVoiceSession = remember(context, apiStore) {
-        KairoLiveVoiceSession(context = context, apiStore = apiStore).apply {
+    val liveVoiceSession = remember(context, apiStore, neuralTts) {
+        KairoLiveVoiceSession(context = context, apiStore = apiStore, ttsEngine = neuralTts).apply {
             onTurnCompleted = { uText, aText ->
                 viewModel.appendLiveVoiceTurn(uText, aText)
                 hubViewModel.logAction("LIVE", "Voice turn logged", true)
